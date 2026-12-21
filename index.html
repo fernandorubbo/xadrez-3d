@@ -55,6 +55,10 @@
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 6s1.5-2 5-2 5 2 5 2v14s-1.5-1-5-1-5 1-5 1V6z"/><path d="M12 6s1.5-2 5-2 5 2 5 2v14s-1.5-1-5-1-5 1-5 1V6z"/></svg>
           <span>Aprender</span>
         </button>
+        <button id="btn-stats" class="hud-btn" type="button" title="Ver meu progresso e estatísticas">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 20V10M12 20V4M6 20v-6"/></svg>
+          <span>Progresso</span>
+        </button>
         <button id="btn-gallery" class="hud-btn" type="button" title="Ver peças frente e verso">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
           <span>Peças</span>
@@ -265,6 +269,20 @@
       </div>
     </div>
 
+    <!-- User Progress / Stats Dashboard Modal -->
+    <div id="modal-stats" class="modal-wrap" hidden>
+      <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="modal-stats-title">
+        <div class="modal-head">
+          <div>
+            <h2 id="modal-stats-title">Meu Progresso</h2>
+            <p class="modal-sub">Resumo das suas partidas contra o computador, desempenho por nível e dicas para evoluir (salvo neste aparelho).</p>
+          </div>
+          <button class="icon-close" data-close-modal type="button" aria-label="Fechar">✕</button>
+        </div>
+        <div id="stats-content" class="stats-content"></div>
+      </div>
+    </div>
+
     <!-- Promotion Picker Modal -->
     <div id="modal-promo" class="modal-wrap" hidden>
       <div class="modal modal-compact" role="dialog" aria-modal="true" aria-labelledby="modal-promo-title">
@@ -284,6 +302,7 @@
         <p id="gameover-desc" class="modal-sub" style="margin:8px 0 20px"></p>
         <div class="gameover-actions">
           <button id="btn-gameover-new" class="btn-primary" type="button">Jogar Novamente</button>
+          <button id="btn-gameover-stats" class="btn-secondary" type="button">Ver Progresso</button>
           <button class="btn-secondary" data-close-modal type="button">Ver Tabuleiro</button>
         </div>
       </div>

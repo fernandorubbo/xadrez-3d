@@ -15,6 +15,19 @@ import { AIClient, DIFFICULTY_LEVELS } from './engine/aiClient.js';
 import { detectOpening } from './engine/openings.js';
 import { evaluatePlayerBlunder, explainMove } from './engine/coach.js';
 import { LESSONS } from './engine/lessons.js';
+import { createEmptyStats, generateStatsTips, getDerivedMetrics, recordGame, sanitizeStats } from './engine/stats.js';
+
+function escHtml(str) {
+  return String(str ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function formatDurationPt(sec) {
+  const s = Math.max(0, Math.round(Number(sec) || 0));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m} min`;
+  return `${Math.floor(m / 60)}h ${m % 60}m`;
+}
 
 const STORAGE_KEY = 'xadrez3d.prefs.v2';
 const LEGACY_STORAGE_KEY = 'xadrez3d.prefs.v1';
@@ -30,6 +43,7 @@ function sanitizePrefs(raw) {
     ? s.coachMode
     : (s.coachWarnings === false ? 'off' : 'on');
   const rawSaved = s.savedGame && typeof s.savedGame === 'object' ? s.savedGame : null;
+  const rawMs = rawSaved?.matchStats && typeof rawSaved.matchStats === 'object' ? rawSaved.matchStats : null;
   const savedGame = rawSaved
     && typeof rawSaved.pgn === 'string'
     && rawSaved.pgn.trim().length > 0
@@ -39,6 +53,13 @@ function sanitizePrefs(raw) {
         pgn: rawSaved.pgn,
         gameMode: rawSaved.gameMode,
         lastOpeningName: typeof rawSaved.lastOpeningName === 'string' ? rawSaved.lastOpeningName.slice(0, 120) : null,
+        matchStats: rawMs ? {
+          elapsedSec: Math.max(0, Math.floor(Number(rawMs.elapsedSec) || 0)),
+          captures: Math.max(0, Math.floor(Number(rawMs.captures) || 0)),
+          blunders: Math.max(0, Math.floor(Number(rawMs.blunders) || 0)),
+          hintsUsed: Math.max(0, Math.floor(Number(rawMs.hintsUsed) || 0)),
+          undosUsed: Math.max(0, Math.floor(Number(rawMs.undosUsed) || 0)),
+        } : null,
       }
     : null;
   return {
@@ -54,6 +75,7 @@ function sanitizePrefs(raw) {
     coachMode,
     coachWarnings: coachMode === 'on',
     savedGame,
+    stats: sanitizeStats(s.stats),
     muted: Boolean(s.muted),
     masterVol: clamp01(s.masterVol, 0.72),
     sfxVol: clamp01(s.sfxVol, 0.85),
@@ -127,6 +149,8 @@ class XadrezApp {
     this.pendingPromo = null;
     this.galleryTab = 'w';
     this._gameToken = 0;
+    this._gameRecorded = false;
+    this.matchStats = this._newMatchStats();
 
     this.sound = new SoundEngine();
     this.sound.setProfile(this.theme.audioProfile);
@@ -248,6 +272,7 @@ class XadrezApp {
       btnUndo: $('btn-undo'),
       btnHint: $('btn-hint'),
       btnLearn: $('btn-learn'),
+      btnStats: $('btn-stats'),
       btnGallery: $('btn-gallery'),
       btnMute: $('btn-mute'),
       iconSoundOn: $('icon-sound-on'),
@@ -292,6 +317,8 @@ class XadrezApp {
       galleryGrid: $('gallery-grid'),
       modalLearn: $('modal-learn'),
       lessonsGrid: $('lessons-grid'),
+      modalStats: $('modal-stats'),
+      statsContent: $('stats-content'),
       modalPromo: $('modal-promo'),
       promoGrid: $('promo-grid'),
       modalGameOver: $('modal-gameover'),
@@ -299,6 +326,7 @@ class XadrezApp {
       gameoverTitle: $('gameover-title'),
       gameoverDesc: $('gameover-desc'),
       btnGameOverNew: $('btn-gameover-new'),
+      btnGameOverStats: $('btn-gameover-stats'),
     };
   }
 
@@ -326,6 +354,10 @@ class XadrezApp {
       this._renderLessonsModal();
       this.openModal(this.dom.modalLearn);
     });
+    this.dom.btnStats?.addEventListener('click', () => {
+      this._renderStatsModal();
+      this.openModal(this.dom.modalStats);
+    });
     this.dom.btnSettings.addEventListener('click', () => this.openDrawer());
     this.dom.drawerBackdrop.addEventListener('click', () => this.closeDrawer());
     document.querySelectorAll('[data-close-drawer]').forEach((b) => b.addEventListener('click', () => this.closeDrawer()));
@@ -351,6 +383,10 @@ class XadrezApp {
       this.closeAllModals();
       this.activeLesson = null;
       this.startNewGame({ animateCamera: true });
+    });
+    this.dom.btnGameOverStats?.addEventListener('click', () => {
+      this._renderStatsModal();
+      this.openModal(this.dom.modalStats);
     });
     this.dom.btnUndo.addEventListener('click', () => this.undoMove());
     this.dom.btnHint.addEventListener('click', () => this.requestHint());
@@ -656,8 +692,159 @@ class XadrezApp {
   }
 
   closeAllModals() {
-    [this.dom.modalThemes, this.dom.modalGallery, this.dom.modalLearn, this.dom.modalGameOver].forEach((m) => {
-      m.hidden = true;
+    [this.dom.modalThemes, this.dom.modalGallery, this.dom.modalLearn, this.dom.modalStats, this.dom.modalGameOver].forEach((m) => {
+      if (m) m.hidden = true;
+    });
+  }
+
+  _renderStatsModal() {
+    const el = this.dom.statsContent;
+    if (!el) return;
+    const stats = sanitizeStats(this.prefs.stats);
+    const t = stats.totals;
+    const m = getDerivedMetrics(stats, this.prefs.completedLessons);
+    const tips = generateStatsTips(stats, this.prefs.completedLessons, this.prefs.difficulty, this.prefs.coachMode);
+    const fmtDec = (v) => (m.totalGames ? v.toFixed(1).replace('.', ',') : '—');
+    const fmtSide = (side) => (side.total ? `${side.wins}/${side.total} (${Math.round((side.wins / side.total) * 100)}%)` : '—');
+    const fmtDate = (ts) => {
+      try {
+        return new Intl.DateTimeFormat('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }).format(new Date(ts));
+      } catch {
+        return '';
+      }
+    };
+    const reasonLabel = {
+      checkmate: 'Xeque-mate',
+      stalemate: 'Afogamento',
+      repetition: 'Repetição',
+      insufficient: 'Material insuf.',
+      fifty: '50 lances',
+      draw: 'Empate',
+    };
+    const maxLevelTotal = Math.max(1, ...DIFFICULTY_LEVELS.map((d) => {
+      const r = stats.byLevel[d.level];
+      return r.wins + r.losses + r.draws;
+    }));
+
+    const levelRows = DIFFICULTY_LEVELS.map((d) => {
+      const r = stats.byLevel[d.level];
+      const tot = r.wins + r.losses + r.draws;
+      const wPct = (r.wins / maxLevelTotal) * 100;
+      const dPct = (r.draws / maxLevelTotal) * 100;
+      const lPct = (r.losses / maxLevelTotal) * 100;
+      const wr = tot ? `${Math.round((r.wins / tot) * 100)}%` : '—';
+      const fast = r.fastestWinMoves ? ` · melhor: ${r.fastestWinMoves}l` : '';
+      const star = r.wins > 0 ? '<span class="level-star" title="Você já venceu este nível">★</span>' : '';
+      return `
+        <div class="level-stat-row">
+          <div class="level-stat-top">
+            <strong>${d.level}. ${escHtml(d.name)}${star}</strong>
+            <span class="level-stat-nums">${r.wins}V · ${r.draws}E · ${r.losses}D (${wr})${fast}</span>
+          </div>
+          <div class="level-bar" aria-hidden="true">
+            <div class="seg-w" style="width:${wPct.toFixed(1)}%"></div>
+            <div class="seg-d" style="width:${dPct.toFixed(1)}%"></div>
+            <div class="seg-l" style="width:${lPct.toFixed(1)}%"></div>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    const tipsHtml = tips.map((tip) => `
+      <div class="stats-tip is-${escHtml(tip.tone)}">
+        <strong>${escHtml(tip.title)}</strong>
+        <p>${escHtml(tip.body)}</p>
+      </div>
+    `).join('');
+
+    const recentHtml = stats.games.length === 0
+      ? '<p class="setting-hint">Nenhuma partida concluída ainda. Termine um jogo contra o computador para ver o histórico aqui.</p>'
+      : `<div class="history-list">${stats.games.slice(0, 8).map((g) => {
+          const lvl = DIFFICULTY_LEVELS.find((d) => d.level === g.level);
+          const pillTxt = g.result === 'win' ? 'Vitória' : g.result === 'loss' ? 'Derrota' : 'Empate';
+          const sideTxt = g.playerColor === 'w' ? 'Brancas' : 'Pretas';
+          const opTxt = g.opening ? ` · ${escHtml(g.opening)}` : '';
+          return `
+            <div class="history-row">
+              <span class="res-pill is-${escHtml(g.result)}">${pillTxt}</span>
+              <span><strong>Nível ${g.level}</strong> (${escHtml(lvl?.name || '')}) · ${sideTxt} · ${reasonLabel[g.reason] || 'Fim'} · ${g.moves} lances${opTxt}</span>
+              <span class="history-date">${fmtDate(g.ts)}</span>
+            </div>
+          `;
+        }).join('')}</div>`;
+
+    const highLvlName = m.highestLevelWon
+      ? `${m.highestLevelWon}. ${DIFFICULTY_LEVELS.find((d) => d.level === m.highestLevelWon)?.name || ''}`
+      : 'Nenhum ainda';
+
+    el.innerHTML = `
+      <div class="stats-kpis">
+        <div class="stats-kpi is-win">
+          <span>Vitórias</span>
+          <strong>${t.wins}</strong>
+          <small>${m.totalGames ? `${m.winRate}% de ${m.totalGames} partidas` : 'Nenhuma partida ainda'}</small>
+        </div>
+        <div class="stats-kpi is-loss">
+          <span>Derrotas</span>
+          <strong>${t.losses}</strong>
+          <small>${m.totalGames ? `${Math.round((t.losses / m.totalGames) * 100)}%` : '—'}</small>
+        </div>
+        <div class="stats-kpi">
+          <span>Empates</span>
+          <strong>${t.draws}</strong>
+          <small>${m.totalGames ? `${Math.round((t.draws / m.totalGames) * 100)}%` : '—'}</small>
+        </div>
+        <div class="stats-kpi is-accent">
+          <span>Sequência</span>
+          <strong>${t.currentStreak}</strong>
+          <small>Recorde: ${t.bestStreak} ${t.bestStreak === 1 ? 'vitória' : 'vitórias'}</small>
+        </div>
+      </div>
+
+      <div class="stats-two-col">
+        <section class="stats-panel">
+          <h3>Desempenho por nível</h3>
+          ${levelRows}
+        </section>
+        <section class="stats-panel">
+          <h3>Métricas do seu jogo</h3>
+          <div class="metrics-list">
+            <div class="metric-row"><span>Maior nível vencido</span><strong>${escHtml(highLvlName)}</strong></div>
+            <div class="metric-row"><span>Vitória mais rápida</span><strong>${m.fastestWinMoves ? `${m.fastestWinMoves} lances` : '—'}</strong></div>
+            <div class="metric-row"><span>Média de lances / partida</span><strong>${fmtDec(m.avgMoves)}</strong></div>
+            <div class="metric-row"><span>Capturas / partida</span><strong>${fmtDec(m.avgCaptures)}</strong></div>
+            <div class="metric-row"><span>Peças sem proteção / partida</span><strong>${fmtDec(m.avgBlunders)}</strong></div>
+            <div class="metric-row"><span>Dicas / partida</span><strong>${fmtDec(m.avgHints)}</strong></div>
+            <div class="metric-row"><span>Desfazer / partida</span><strong>${fmtDec(m.avgUndos)}</strong></div>
+            <div class="metric-row"><span>Lições concluídas</span><strong>${m.lessonsDone} / ${m.lessonsTotal}</strong></div>
+            <div class="metric-row"><span>Vitórias de Brancas / Pretas</span><strong>${fmtSide(m.white)} · ${fmtSide(m.black)}</strong></div>
+            <div class="metric-row"><span>Abertura mais jogada</span><strong>${m.topOpening ? `${escHtml(m.topOpening.name)} (${m.topOpening.count}x)` : '—'}</strong></div>
+            <div class="metric-row"><span>Tempo total jogado</span><strong>${formatDurationPt(t.totalTimeSec)}</strong></div>
+          </div>
+        </section>
+      </div>
+
+      <section class="stats-panel">
+        <h3>Dicas para evoluir</h3>
+        <div class="stats-tips-grid">${tipsHtml}</div>
+      </section>
+
+      <section class="stats-panel">
+        <h3>Últimas partidas</h3>
+        ${recentHtml}
+      </section>
+
+      <div class="stats-footer">
+        <small>${t.pvpGames ? `Partidas em 2 Jogadores concluídas: ${t.pvpGames}` : 'Partidas contra o computador são salvas automaticamente.'}</small>
+        <button id="btn-stats-reset" class="btn-secondary" type="button" ${m.totalGames === 0 && t.pvpGames === 0 ? 'disabled' : ''}>Zerar estatísticas</button>
+      </div>
+    `;
+
+    el.querySelector('#btn-stats-reset')?.addEventListener('click', () => {
+      if (!window.confirm('Deseja zerar todas as estatísticas de partidas deste aparelho?')) return;
+      this.prefs.stats = createEmptyStats();
+      savePrefs(this.prefs);
+      this._renderStatsModal();
     });
   }
 
@@ -731,6 +918,23 @@ class XadrezApp {
     this._renderThemeOptionsUI();
   }
 
+  _newMatchStats(saved = null) {
+    return {
+      startedAt: Date.now(),
+      elapsedSec: saved?.elapsedSec || 0,
+      captures: saved?.captures || 0,
+      blunders: saved?.blunders || 0,
+      hintsUsed: saved?.hintsUsed || 0,
+      undosUsed: saved?.undosUsed || 0,
+    };
+  }
+
+  _getMatchElapsedSec() {
+    const ms = this.matchStats || this._newMatchStats();
+    const delta = Math.max(0, Math.round((Date.now() - (ms.startedAt || Date.now())) / 1000));
+    return Math.min(86400, (ms.elapsedSec || 0) + delta);
+  }
+
   _saveCurrentGame() {
     if (this.activeLesson) return;
     if (this.chess.history().length === 0 || this.chess.isGameOver()) {
@@ -744,6 +948,13 @@ class XadrezApp {
       pgn: this.chess.pgn(),
       gameMode: this.prefs.gameMode,
       lastOpeningName: this.lastOpeningName || null,
+      matchStats: {
+        elapsedSec: this._getMatchElapsedSec(),
+        captures: this.matchStats?.captures || 0,
+        blunders: this.matchStats?.blunders || 0,
+        hintsUsed: this.matchStats?.hintsUsed || 0,
+        undosUsed: this.matchStats?.undosUsed || 0,
+      },
     };
     savePrefs(this.prefs);
   }
@@ -777,6 +988,8 @@ class XadrezApp {
     const hist = tmp.history({ verbose: true });
     this.uciHistory = hist.map((m) => m.from + m.to + (m.promotion || ''));
     this.lastOpeningName = sg.lastOpeningName || null;
+    this._gameRecorded = false;
+    this.matchStats = this._newMatchStats(sg.matchStats);
     this.selectedSquare = null;
     this.scene.clearHint();
     this.scene.effects.clearAll();
@@ -807,6 +1020,8 @@ class XadrezApp {
     this.chess = new Chess();
     this.uciHistory = [];
     this.lastOpeningName = null;
+    this._gameRecorded = false;
+    this.matchStats = this._newMatchStats();
     this.selectedSquare = null;
     this.lessonSolved = false;
     this.scene.clearHint();
@@ -986,6 +1201,9 @@ class XadrezApp {
     }
 
     this.uciHistory.push(move.from + move.to + (move.promotion || ''));
+    if (isHuman && !this.activeLesson && move.captured && this.matchStats) {
+      this.matchStats.captures += 1;
+    }
     this._saveCurrentGame();
     this.busy = true;
     this.dom.btnUndo.disabled = true;
@@ -1045,13 +1263,15 @@ class XadrezApp {
       return;
     }
 
-    // Coach: opening detector & gentle blunder check for human moves (only when coachMode === 'on')
+    // Coach: track blunders/openings silently for dashboard metrics; only show popups when coachMode === 'on'
     const coachAuto = this.prefs.coachMode === 'on';
     if (isHuman && this.isVsAI) {
-      const blunder = coachAuto
-        ? evaluatePlayerBlunder(this.chess.fen(), move, move.color)
-        : null;
-      if (blunder && blunder.severity === 'warning') {
+      const blunder = evaluatePlayerBlunder(this.chess.fen(), move, move.color);
+      if (blunder && blunder.severity === 'warning' && this.matchStats) {
+        this.matchStats.blunders += 1;
+        this._saveCurrentGame();
+      }
+      if (coachAuto && blunder && blunder.severity === 'warning') {
         this.awaitingCoachDecision = true;
         this._updateHUD();
         this._showCoach({
@@ -1067,11 +1287,11 @@ class XadrezApp {
         return; // Pause briefly so dad can actually undo before the AI grabs his piece!
       }
 
-      if (coachAuto) {
-        const op = detectOpening(this.uciHistory);
-        if (op && op.name !== this.lastOpeningName && this.uciHistory.length <= 8) {
-          this.lastOpeningName = op.name;
-          this._saveCurrentGame();
+      const op = detectOpening(this.uciHistory);
+      if (op && op.name !== this.lastOpeningName && this.uciHistory.length <= 8) {
+        this.lastOpeningName = op.name;
+        this._saveCurrentGame();
+        if (coachAuto) {
           this._showCoach({
             tag: 'Abertura identificada',
             title: op.name,
@@ -1083,11 +1303,11 @@ class XadrezApp {
 
       this._triggerAIMove();
     } else if (isHuman && !this.isVsAI) {
-      if (coachAuto) {
-        const op = detectOpening(this.uciHistory);
-        if (op && op.name !== this.lastOpeningName && this.uciHistory.length <= 8) {
-          this.lastOpeningName = op.name;
-          this._saveCurrentGame();
+      const op = detectOpening(this.uciHistory);
+      if (op && op.name !== this.lastOpeningName && this.uciHistory.length <= 8) {
+        this.lastOpeningName = op.name;
+        this._saveCurrentGame();
+        if (coachAuto) {
           this._showCoach({ tag: 'Abertura', title: op.name, lines: [op.tip] });
         }
       }
@@ -1164,6 +1384,7 @@ class XadrezApp {
     this.dom.coachCard.hidden = true;
 
     if (this.chess.history().length === 0) return;
+    if (this.matchStats) this.matchStats.undosUsed += 1;
     if (this.isVsAI) {
       // Undo back to the human's turn
       const undone1 = this.chess.undo();
@@ -1197,6 +1418,10 @@ class XadrezApp {
       return;
     }
 
+    if (this.matchStats) {
+      this.matchStats.hintsUsed += 1;
+      this._saveCurrentGame();
+    }
     this.dom.btnHint.disabled = true;
     this._showCoach({
       tag: 'Treinador',
@@ -1222,7 +1447,7 @@ class XadrezApp {
             onClick: () => {
               this.dom.coachCard.hidden = true;
               this.scene.clearHint();
-              this._executeMove({ from: best.from, to: best.to, promotion: best.promotion || 'q' }, true);
+              this._executeMove({ from: best.from, to: best.to, promotion: best.promotion || undefined }, true);
             },
           },
           { label: 'Entendi', onClick: () => { this.dom.coachCard.hidden = true; } },
@@ -1355,8 +1580,11 @@ class XadrezApp {
     let desc = 'A partida terminou empatada.';
     let badge = '½';
     let soundType = 'draw';
+    let result = 'draw';
+    let reason = 'draw';
 
     if (this.chess.isCheckmate()) {
+      reason = 'checkmate';
       const winner = lastMove.color;
       badge = winner === 'w' ? '♔' : '♚';
       const winnerName = this.theme.factions[winner].name;
@@ -1365,10 +1593,12 @@ class XadrezApp {
           title = 'Vitória por Xeque-Mate!';
           desc = `Parabéns! ${winnerName} venceu a batalha com maestria.`;
           soundType = 'win';
+          result = 'win';
         } else {
           title = 'Xeque-Mate';
           desc = `O computador (${winnerName}) venceu desta vez. Que tal uma revanche?`;
           soundType = 'loss';
+          result = 'loss';
         }
       } else {
         title = `Vitória das ${winner === 'w' ? 'Brancas' : 'Pretas'}!`;
@@ -1376,11 +1606,38 @@ class XadrezApp {
         soundType = 'win';
       }
     } else if (this.chess.isStalemate()) {
+      reason = 'stalemate';
       desc = 'Afogamento — o lado da vez não tem lances legais e não está em xeque.';
     } else if (this.chess.isInsufficientMaterial()) {
+      reason = 'insufficient';
       desc = 'Material insuficiente para aplicar xeque-mate.';
     } else if (this.chess.isThreefoldRepetition()) {
+      reason = 'repetition';
       desc = 'Empate por repetição da mesma posição três vezes.';
+    } else if (typeof this.chess.isDrawByFiftyMoves === 'function' && this.chess.isDrawByFiftyMoves()) {
+      reason = 'fifty';
+      desc = 'Empate pela regra dos 50 lances sem captura ou movimento de peão.';
+    }
+
+    if (!this.activeLesson && !this._gameRecorded) {
+      this._gameRecorded = true;
+      this.prefs.stats = recordGame(this.prefs.stats, {
+        isPvP: !this.isVsAI,
+        result,
+        reason,
+        level: this.prefs.difficulty,
+        playerColor: this.playerColor,
+        moves: Math.ceil(this.chess.history().length / 2),
+        captures: this.matchStats?.captures || 0,
+        blunders: this.matchStats?.blunders || 0,
+        hintsUsed: this.matchStats?.hintsUsed || 0,
+        undosUsed: this.matchStats?.undosUsed || 0,
+        opening: this.lastOpeningName,
+        themeId: this.theme?.id,
+        durationSec: this._getMatchElapsedSec(),
+      });
+      this.prefs.savedGame = null;
+      savePrefs(this.prefs);
     }
 
     this.sound.playGameOver(soundType);

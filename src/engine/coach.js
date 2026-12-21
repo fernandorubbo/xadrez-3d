@@ -120,7 +120,7 @@ export function explainMove(fen, moveObj, score = 0) {
   const hangingBefore = findHangingPieces(before, moverColor);
 
   const after = new Chess(fen);
-  const move = after.move({ from: moveObj.from, to: moveObj.to, promotion: moveObj.promotion || 'q' });
+  const move = after.move({ from: moveObj.from, to: moveObj.to, promotion: moveObj.promotion || undefined });
   if (!move) {
     return { title: 'Dica', reasons: ['Tente este lance para melhorar sua posição.'], san: moveObj.san || '' };
   }
