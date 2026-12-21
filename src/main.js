@@ -1,0 +1,1162 @@
+import { Chess } from 'chess.js';
+import {
+  DEFAULT_THEME_ID,
+  PIECE_GLYPHS,
+  PIECE_NAMES_PT,
+  PIECE_ORDER,
+  PIECE_VALUES,
+  THEMES,
+  resolveTheme,
+} from './themes/index.js';
+import { ChessScene } from './scene/chessScene.js';
+import { SoundEngine } from './audio/soundEngine.js';
+import { AIClient, DIFFICULTY_LEVELS } from './engine/aiClient.js';
+import { detectOpening } from './engine/openings.js';
+import { evaluatePlayerBlunder, explainMove } from './engine/coach.js';
+import { LESSONS } from './engine/lessons.js';
+
+const STORAGE_KEY = 'xadrez3d.prefs.v2';
+const LEGACY_STORAGE_KEY = 'xadrez3d.prefs.v1';
+const HAS_LOCAL_PREFS_API = typeof location !== 'undefined'
+  && location.hostname === '127.0.0.1'
+  && location.port === '4173';
+
+function sanitizePrefs(raw) {
+  const s = raw && typeof raw === 'object' ? raw : {};
+  const clamp01 = (v, def) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : def);
+  const diff = Number.isInteger(s.difficulty) && s.difficulty >= 1 && s.difficulty <= DIFFICULTY_LEVELS.length ? s.difficulty : 2;
+  return {
+    themeId: typeof s.themeId === 'string' && s.themeId ? s.themeId : DEFAULT_THEME_ID,
+    gameMode: ['ai-w', 'ai-b', 'pvp'].includes(s.gameMode) ? s.gameMode : 'ai-w',
+    difficulty: diff,
+    speedMode: ['cinematic', 'agile', 'fast'].includes(s.speedMode) ? s.speedMode : 'cinematic',
+    visualAid: ['immersive', 'subtle', 'high'].includes(s.visualAid) ? s.visualAid : 'subtle',
+    pieceStyle: ['3d', 'standee'].includes(s.pieceStyle) ? s.pieceStyle : '3d',
+    qualityMode: ['auto', 'low', 'high'].includes(s.qualityMode) ? s.qualityMode : 'auto',
+    coachWarnings: s.coachWarnings !== undefined ? Boolean(s.coachWarnings) : true,
+    muted: Boolean(s.muted),
+    masterVol: clamp01(s.masterVol, 0.72),
+    sfxVol: clamp01(s.sfxVol, 0.85),
+    ambientVol: clamp01(s.ambientVol, 0.28),
+    completedLessons: Array.isArray(s.completedLessons) ? s.completedLessons.filter((x) => typeof x === 'string') : [],
+    themeOptions: s.themeOptions && typeof s.themeOptions === 'object' && !Array.isArray(s.themeOptions) ? s.themeOptions : {},
+  };
+}
+
+function loadPrefs() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) return { data: JSON.parse(raw), fromStorage: true };
+    const legacy = localStorage.getItem(LEGACY_STORAGE_KEY);
+    if (legacy) {
+      const parsed = JSON.parse(legacy);
+      // Upgrade v1 users from 2.5D standee default to full 3D GLB characters
+      delete parsed.pieceStyle;
+      return { data: parsed, fromStorage: true };
+    }
+    return { data: {}, fromStorage: false };
+  } catch {
+    return { data: {}, fromStorage: false };
+  }
+}
+
+let _diskSaveTimer = null;
+function savePrefs(prefs) {
+  const payload = JSON.stringify(prefs);
+  try {
+    localStorage.setItem(STORAGE_KEY, payload);
+  } catch {}
+  if (HAS_LOCAL_PREFS_API) {
+    // Also mirror settings to %LOCALAPPDATA%\Xadrez3D\config.json when launched via the Windows launcher
+    clearTimeout(_diskSaveTimer);
+    _diskSaveTimer = setTimeout(() => {
+      fetch('./api/prefs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: payload, keepalive: true }).catch(() => {});
+    }, 180);
+  }
+}
+
+class XadrezApp {
+  constructor() {
+    const loaded = loadPrefs();
+    this.prefs = sanitizePrefs(loaded.data);
+    this._hadLocalPrefs = loaded.fromStorage;
+
+    this.theme = resolveTheme(this.prefs.themeId, this.prefs.themeOptions);
+    this.chess = new Chess();
+    this.uciHistory = [];
+    this.selectedSquare = null;
+    this.busy = false;
+    this.aiThinking = false;
+    this.lastOpeningName = null;
+    this.activeLesson = null;
+    this.lessonSolved = false;
+    this.pendingPromo = null;
+    this.galleryTab = 'w';
+    this._gameToken = 0;
+
+    this.sound = new SoundEngine();
+    this.sound.setProfile(this.theme.audioProfile);
+    this.sound.setVolumes({
+      muted: this.prefs.muted,
+      master: this.prefs.masterVol,
+      sfx: this.prefs.sfxVol,
+      ambient: this.prefs.ambientVol,
+    });
+
+    this.ai = new AIClient();
+    this._cacheDom();
+    this._applyThemeCSS();
+
+    this.scene = new ChessScene(this.dom.canvasContainer, this.dom.glyphLayer, {
+      sound: this.sound,
+      onSquareClick: (sq) => this.handleSquareClick(sq),
+      onHoverPiece: (info) => this.handleHoverPiece(info),
+    });
+    this.scene.setSpeedMode(this.prefs.speedMode);
+    this.scene.setVisualAid(this.prefs.visualAid);
+    this.scene.setPieceStyle(this.prefs.pieceStyle);
+    this.scene.setQuality(this.prefs.qualityMode);
+
+    this._bindUI();
+    this._renderSettingsUI();
+    this._renderThemesModal();
+    this._renderGalleryModal();
+    this._renderThemeOptionsUI();
+    this._renderLessonsModal();
+
+    this.scene.setTheme(this.theme, this.chess.board());
+    this.startNewGame({ animateCamera: false });
+
+    // If launched via the Windows launcher and browser storage was cleared, restore from config.json on disk
+    if (HAS_LOCAL_PREFS_API) {
+      this._syncDiskPrefs();
+    }
+
+    // Unlock audio on first user interaction
+    const unlockOnce = () => {
+      this.sound.unlock();
+      window.removeEventListener('pointerdown', unlockOnce);
+      window.removeEventListener('keydown', unlockOnce);
+    };
+    window.addEventListener('pointerdown', unlockOnce);
+    window.addEventListener('keydown', unlockOnce);
+  }
+
+  async _syncDiskPrefs() {
+    try {
+      const resp = await fetch('./api/prefs', { cache: 'no-store' });
+      if (!resp.ok) return;
+      const disk = await resp.json();
+      if (!disk || typeof disk !== 'object' || Object.keys(disk).length === 0) {
+        if (this._hadLocalPrefs) savePrefs(this.prefs);
+        return;
+      }
+      if (!this._hadLocalPrefs) {
+        this.prefs = sanitizePrefs(disk);
+        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(this.prefs)); } catch {}
+        this.theme = resolveTheme(this.prefs.themeId, this.prefs.themeOptions);
+        this.sound.setProfile(this.theme.audioProfile);
+        this.sound.setVolumes({ muted: this.prefs.muted, master: this.prefs.masterVol, sfx: this.prefs.sfxVol, ambient: this.prefs.ambientVol });
+        this.scene.setSpeedMode(this.prefs.speedMode);
+        this.scene.setVisualAid(this.prefs.visualAid);
+        this.scene.setPieceStyle(this.prefs.pieceStyle);
+        this.scene.setQuality(this.prefs.qualityMode);
+        this._applyThemeCSS();
+        this.scene.setTheme(this.theme, this.chess.board());
+        this.scene.setOrientation(this.playerColor, false);
+        this._renderSettingsUI();
+        this._renderThemesModal();
+        this._renderGalleryModal();
+        this._renderLessonsModal();
+        if (this.chess.history().length === 0 && this.isVsAI && this.chess.turn() !== this.playerColor) {
+          this._triggerAIMove();
+        }
+      }
+    } catch {}
+  }
+
+  get playerColor() {
+    if (this.activeLesson) return this.activeLesson.playerColor;
+    if (this.prefs.gameMode === 'ai-b') return 'b';
+    return 'w';
+  }
+
+  get isVsAI() {
+    return !this.activeLesson && this.prefs.gameMode !== 'pvp';
+  }
+
+  _cacheDom() {
+    const $ = (id) => document.getElementById(id);
+    this.dom = {
+      canvasContainer: $('canvas-container'),
+      glyphLayer: $('glyph-layer'),
+      btnThemes: $('btn-themes'),
+      themePillImg: $('theme-pill-img'),
+      themePillName: $('theme-pill-name'),
+      themePillSub: $('theme-pill-sub'),
+      statusPill: $('status-pill'),
+      statusDot: $('status-dot'),
+      statusText: $('status-text'),
+      advantageBadge: $('advantage-badge'),
+      capturedBar: $('captured-bar'),
+      btnNew: $('btn-new'),
+      btnUndo: $('btn-undo'),
+      btnHint: $('btn-hint'),
+      btnLearn: $('btn-learn'),
+      btnGallery: $('btn-gallery'),
+      btnMute: $('btn-mute'),
+      iconSoundOn: $('icon-sound-on'),
+      iconSoundOff: $('icon-sound-off'),
+      btnSettings: $('btn-settings'),
+      hoverPill: $('hover-pill'),
+      hoverGlyph: $('hover-glyph'),
+      hoverTitle: $('hover-title'),
+      hoverSub: $('hover-sub'),
+      coachCard: $('coach-card'),
+      coachTag: $('coach-tag'),
+      coachTitle: $('coach-title'),
+      coachBody: $('coach-body'),
+      coachActions: $('coach-actions'),
+      coachClose: $('coach-close'),
+      levelChip: $('level-chip'),
+      btnResetCam: $('btn-reset-cam'),
+      drawerBackdrop: $('drawer-backdrop'),
+      settingsDrawer: $('settings-drawer'),
+      segMode: $('seg-mode'),
+      groupDifficulty: $('group-difficulty'),
+      diffReadout: $('diff-readout'),
+      difficultyList: $('difficulty-list'),
+      segSpeed: $('seg-speed'),
+      segAid: $('seg-aid'),
+      themeOptionsContainer: $('theme-options-container'),
+      segStyle: $('seg-style'),
+      segQuality: $('seg-quality'),
+      qualityHint: $('quality-hint'),
+      chkCoachWarn: $('chk-coach-warn'),
+      volMaster: $('vol-master'),
+      volSfx: $('vol-sfx'),
+      volAmbient: $('vol-ambient'),
+      modalThemes: $('modal-themes'),
+      themesGrid: $('themes-grid'),
+      modalGallery: $('modal-gallery'),
+      gallerySub: $('gallery-sub'),
+      segGallerySide: $('seg-gallery-side'),
+      galleryGrid: $('gallery-grid'),
+      modalLearn: $('modal-learn'),
+      lessonsGrid: $('lessons-grid'),
+      modalPromo: $('modal-promo'),
+      promoGrid: $('promo-grid'),
+      modalGameOver: $('modal-gameover'),
+      gameoverBadge: $('gameover-badge'),
+      gameoverTitle: $('gameover-title'),
+      gameoverDesc: $('gameover-desc'),
+      btnGameOverNew: $('btn-gameover-new'),
+    };
+  }
+
+  _applyThemeCSS() {
+    const r = document.documentElement.style;
+    const u = this.theme.ui;
+    r.setProperty('--accent', u.accent);
+    r.setProperty('--accent-soft', u.accentSoft);
+    r.setProperty('--surface', u.surface);
+    r.setProperty('--surface-solid', u.surfaceSolid);
+    r.setProperty('--text', u.text);
+    r.setProperty('--muted', u.muted);
+    this.dom.themePillImg.src = this.theme.boardPreview;
+    this.dom.themePillName.textContent = this.theme.name;
+    this.dom.themePillSub.textContent = this.theme.subtitle;
+  }
+
+  _bindUI() {
+    this.dom.btnThemes.addEventListener('click', () => this.openModal(this.dom.modalThemes));
+    this.dom.btnGallery.addEventListener('click', () => {
+      this._renderGalleryModal();
+      this.openModal(this.dom.modalGallery);
+    });
+    this.dom.btnLearn.addEventListener('click', () => {
+      this._renderLessonsModal();
+      this.openModal(this.dom.modalLearn);
+    });
+    this.dom.btnSettings.addEventListener('click', () => this.openDrawer());
+    this.dom.drawerBackdrop.addEventListener('click', () => this.closeDrawer());
+    document.querySelectorAll('[data-close-drawer]').forEach((b) => b.addEventListener('click', () => this.closeDrawer()));
+    document.querySelectorAll('[data-close-modal]').forEach((b) => b.addEventListener('click', () => this.closeAllModals()));
+    document.querySelectorAll('.modal-wrap').forEach((w) => {
+      w.addEventListener('click', (e) => {
+        if (e.target === w && w !== this.dom.modalPromo) this.closeAllModals();
+      });
+    });
+
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        this.closeAllModals();
+        this.closeDrawer();
+      }
+    });
+
+    this.dom.btnNew.addEventListener('click', () => {
+      this.activeLesson = null;
+      this.startNewGame({ animateCamera: true });
+    });
+    this.dom.btnGameOverNew.addEventListener('click', () => {
+      this.closeAllModals();
+      this.activeLesson = null;
+      this.startNewGame({ animateCamera: true });
+    });
+    this.dom.btnUndo.addEventListener('click', () => this.undoMove());
+    this.dom.btnHint.addEventListener('click', () => this.requestHint());
+    this.dom.btnResetCam.addEventListener('click', () => this.scene.resetCamera());
+    this.dom.coachClose.addEventListener('click', () => {
+      this.scene.clearHint();
+      if (this.activeLesson) {
+        this.activeLesson = null;
+        this.startNewGame({ animateCamera: false });
+      } else {
+        this.dom.coachCard.hidden = true;
+        if (this.isVsAI && !this.aiThinking && !this.busy && !this.chess.isGameOver() && this.chess.turn() !== this.playerColor) {
+          this._triggerAIMove();
+        }
+      }
+    });
+
+    this.dom.btnMute.addEventListener('click', () => {
+      this.prefs.muted = !this.prefs.muted;
+      this.sound.setVolumes({ muted: this.prefs.muted });
+      this._syncSoundIcon();
+      savePrefs(this.prefs);
+    });
+
+    this._bindSegmented(this.dom.segMode, (val) => {
+      this.prefs.gameMode = val;
+      this.activeLesson = null;
+      savePrefs(this.prefs);
+      this._renderSettingsUI();
+      this.startNewGame({ animateCamera: true });
+    });
+
+    this._bindSegmented(this.dom.segSpeed, (val) => {
+      this.prefs.speedMode = val;
+      this.scene.setSpeedMode(val);
+      savePrefs(this.prefs);
+    });
+
+    this._bindSegmented(this.dom.segAid, (val) => {
+      this.prefs.visualAid = val;
+      this.scene.setVisualAid(val);
+      savePrefs(this.prefs);
+    });
+
+    this._bindSegmented(this.dom.segStyle, (val) => {
+      this.prefs.pieceStyle = val;
+      this.scene.setPieceStyle(val);
+      savePrefs(this.prefs);
+    });
+
+    this._bindSegmented(this.dom.segQuality, (val) => {
+      this.prefs.qualityMode = val;
+      this.scene.setQuality(val);
+      savePrefs(this.prefs);
+      this._renderSettingsUI();
+    });
+
+    this._bindSegmented(this.dom.segGallerySide, (val) => {
+      this.galleryTab = val;
+      this._renderGalleryModal();
+    });
+
+    this.dom.chkCoachWarn.addEventListener('change', (e) => {
+      this.prefs.coachWarnings = e.target.checked;
+      savePrefs(this.prefs);
+    });
+
+    this.dom.volMaster.addEventListener('input', (e) => {
+      this.prefs.masterVol = parseFloat(e.target.value);
+      this.prefs.muted = false;
+      this.sound.setVolumes({ master: this.prefs.masterVol, muted: false });
+      this._syncSoundIcon();
+      savePrefs(this.prefs);
+    });
+    this.dom.volSfx.addEventListener('input', (e) => {
+      this.prefs.sfxVol = parseFloat(e.target.value);
+      this.sound.setVolumes({ sfx: this.prefs.sfxVol });
+      savePrefs(this.prefs);
+    });
+    this.dom.volAmbient.addEventListener('input', (e) => {
+      this.prefs.ambientVol = parseFloat(e.target.value);
+      this.sound.setVolumes({ ambient: this.prefs.ambientVol });
+      savePrefs(this.prefs);
+    });
+  }
+
+  _bindSegmented(el, onChange) {
+    el.querySelectorAll('button').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        el.querySelectorAll('button').forEach((b) => b.classList.remove('is-active'));
+        btn.classList.add('is-active');
+        onChange(btn.dataset.value);
+      });
+    });
+  }
+
+  _setSegmentedValue(el, val) {
+    el.querySelectorAll('button').forEach((b) => {
+      b.classList.toggle('is-active', b.dataset.value === val);
+    });
+  }
+
+  _syncSoundIcon() {
+    this.dom.iconSoundOn.hidden = this.prefs.muted;
+    this.dom.iconSoundOff.hidden = !this.prefs.muted;
+  }
+
+  _renderSettingsUI() {
+    this._setSegmentedValue(this.dom.segMode, this.prefs.gameMode);
+    this._setSegmentedValue(this.dom.segSpeed, this.prefs.speedMode);
+    this._setSegmentedValue(this.dom.segAid, this.prefs.visualAid);
+    this._renderThemeOptionsUI();
+    this._setSegmentedValue(this.dom.segStyle, this.prefs.pieceStyle);
+    this._setSegmentedValue(this.dom.segQuality, this.prefs.qualityMode);
+    if (this.dom.qualityHint) {
+      const modeLabel = this.scene.resolvedQuality === 'low' ? 'Leve (otimizado sem GPU)' : 'Alta (sombras e partículas)';
+      this.dom.qualityHint.textContent = `Ativo agora: ${modeLabel}.`;
+    }
+    this.dom.chkCoachWarn.checked = this.prefs.coachWarnings;
+    this.dom.volMaster.value = String(this.prefs.masterVol);
+    this.dom.volSfx.value = String(this.prefs.sfxVol);
+    this.dom.volAmbient.value = String(this.prefs.ambientVol);
+    this._syncSoundIcon();
+
+    this.dom.groupDifficulty.hidden = this.prefs.gameMode === 'pvp';
+    const cur = DIFFICULTY_LEVELS.find((d) => d.level === this.prefs.difficulty) || DIFFICULTY_LEVELS[1];
+    this.dom.diffReadout.textContent = `Nível ${cur.level} · ${cur.name}`;
+    this.dom.levelChip.textContent = this.activeLesson
+      ? `Lição ${this.activeLesson.title.split('.')[0]}/${LESSONS.length}`
+      : this.prefs.gameMode === 'pvp'
+        ? '2 Jogadores'
+        : `Nível ${cur.level} · ${cur.name}`;
+
+    this.dom.difficultyList.innerHTML = '';
+    for (const d of DIFFICULTY_LEVELS) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `diff-btn${d.level === this.prefs.difficulty ? ' is-active' : ''}`;
+      btn.innerHTML = `
+        <div class="diff-btn-top"><span>${d.level}. ${d.name}</span><span>${d.elo} Elo</span></div>
+        <small>${d.desc}</small>
+      `;
+      btn.addEventListener('click', () => {
+        this.prefs.difficulty = d.level;
+        savePrefs(this.prefs);
+        this._renderSettingsUI();
+      });
+      this.dom.difficultyList.appendChild(btn);
+    }
+  }
+
+  _renderThemesModal() {
+    this.dom.themesGrid.innerHTML = '';
+    for (const t of THEMES) {
+      const active = t.id === this.theme.id;
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = `theme-card${active ? ' is-active' : ''}`;
+      card.innerHTML = `
+        <img class="theme-card-hero" src="${t.boardPreview}" alt="${t.name}" />
+        <div class="theme-card-body">
+          <div class="theme-card-title">
+            <strong>${t.name}</strong>
+            ${active ? '<span class="theme-active-tag">Ativo</span>' : ''}
+          </div>
+          <span class="theme-card-sub">${t.subtitle}</span>
+          <p class="theme-card-desc">${t.description}</p>
+        </div>
+      `;
+      card.addEventListener('click', () => {
+        if (t.id !== this.theme.id) {
+          this.switchTheme(t.id);
+        }
+        this.closeAllModals();
+      });
+      this.dom.themesGrid.appendChild(card);
+    }
+  }
+
+  _renderGalleryModal() {
+    const grid = this.dom.galleryGrid;
+    grid.innerHTML = '';
+    if (this.galleryTab === 'action') {
+      this.dom.gallerySub.textContent = `${this.theme.name} — Cenas-chave conceituais de ataque e destruição`;
+      for (const act of this.theme.actionPreviews) {
+        const card = document.createElement('div');
+        card.className = 'gallery-card';
+        card.innerHTML = `
+          <img src="${act.src}" alt="${act.title}" />
+          <div class="gallery-card-meta"><strong>${act.title}</strong><span>Conceito</span></div>
+        `;
+        grid.appendChild(card);
+      }
+      return;
+    }
+
+    const side = this.galleryTab;
+    const fac = this.theme.factions[side];
+    this.dom.gallerySub.textContent = `${this.theme.name} — ${fac.shortName}: ${fac.name}`;
+    for (const type of PIECE_ORDER) {
+      const spec = this.theme.pieces[side][type];
+      const card = document.createElement('div');
+      card.className = 'gallery-card';
+      card.innerHTML = `
+        <img src="${spec.img}" alt="${spec.title}" />
+        <div class="gallery-card-meta">
+          <strong>${PIECE_GLYPHS[side][type]} ${spec.title}</strong>
+          <span>${PIECE_NAMES_PT[type]}</span>
+        </div>
+      `;
+      grid.appendChild(card);
+    }
+  }
+
+  _renderLessonsModal() {
+    const doneSet = new Set(this.prefs.completedLessons);
+    this.dom.lessonsGrid.innerHTML = '';
+    for (const l of LESSONS) {
+      const done = doneSet.has(l.id);
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = `lesson-card${done ? ' is-done' : ''}`;
+      card.innerHTML = `
+        <div class="lesson-card-top">
+          <span>${l.category} · ${l.level}</span>
+          ${done ? '<span class="lesson-done-mark">✓ Concluída</span>' : ''}
+        </div>
+        <strong>${l.title}</strong>
+        <p>${l.goal}</p>
+      `;
+      card.addEventListener('click', () => {
+        this.closeAllModals();
+        this.startLesson(l);
+      });
+      this.dom.lessonsGrid.appendChild(card);
+    }
+  }
+
+  openDrawer() {
+    this.closeAllModals();
+    this._renderSettingsUI();
+    this.dom.drawerBackdrop.hidden = false;
+    this.dom.settingsDrawer.hidden = false;
+  }
+
+  closeDrawer() {
+    this.dom.drawerBackdrop.hidden = true;
+    this.dom.settingsDrawer.hidden = true;
+  }
+
+  openModal(el) {
+    this.closeDrawer();
+    this.closeAllModals();
+    el.hidden = false;
+  }
+
+  closeAllModals() {
+    [this.dom.modalThemes, this.dom.modalGallery, this.dom.modalLearn, this.dom.modalGameOver].forEach((m) => {
+      m.hidden = true;
+    });
+  }
+
+  _renderThemeOptionsUI() {
+    const wrap = this.dom.themeOptionsContainer;
+    if (!wrap) return;
+    wrap.innerHTML = '';
+    const opts = this.theme.options || [];
+    if (!opts.length) {
+      wrap.hidden = true;
+      return;
+    }
+    wrap.hidden = false;
+    const saved = this.prefs.themeOptions[this.theme.id] || {};
+    for (const opt of opts) {
+      const current = saved[opt.id] ?? opt.default;
+      const section = document.createElement('section');
+      section.className = 'setting-group';
+
+      const label = document.createElement('label');
+      label.className = 'setting-label';
+      label.textContent = `${this.theme.name} · ${opt.label}`;
+      section.appendChild(label);
+
+      const seg = document.createElement('div');
+      seg.className = 'segmented';
+      seg.dataset.themeOption = opt.id;
+      for (const choice of opt.choices) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.dataset.value = choice.value;
+        btn.textContent = choice.label;
+        if (choice.value === current) btn.classList.add('is-active');
+        btn.addEventListener('click', () => this.setThemeOption(opt.id, choice.value));
+        seg.appendChild(btn);
+      }
+      section.appendChild(seg);
+
+      if (opt.hint) {
+        const hint = document.createElement('p');
+        hint.className = 'setting-hint';
+        hint.textContent = opt.hint;
+        section.appendChild(hint);
+      }
+      wrap.appendChild(section);
+    }
+  }
+
+  setThemeOption(optionId, value) {
+    const opt = (this.theme.options || []).find((o) => o.id === optionId);
+    if (!opt || !opt.choices.some((c) => c.value === value)) return;
+    const tid = this.theme.id;
+    this.prefs.themeOptions[tid] = { ...(this.prefs.themeOptions[tid] || {}), [optionId]: value };
+    savePrefs(this.prefs);
+    this.theme = resolveTheme(tid, this.prefs.themeOptions);
+    this.scene.updateThemeSpecs(this.theme, opt.target ? [opt.target] : []);
+    this._renderThemeOptionsUI();
+    this._renderGalleryModal();
+  }
+
+  switchTheme(themeId) {
+    this.theme = resolveTheme(themeId, this.prefs.themeOptions);
+    this.prefs.themeId = this.theme.id;
+    savePrefs(this.prefs);
+    this._applyThemeCSS();
+    this.sound.setProfile(this.theme.audioProfile);
+    this.scene.setTheme(this.theme, this.chess.board());
+    this._syncMarkers();
+    this._renderThemesModal();
+    this._renderGalleryModal();
+    this._renderThemeOptionsUI();
+  }
+
+  startNewGame({ animateCamera = true } = {}) {
+    this._gameToken++;
+    this.ai.cancelAll();
+    this.aiThinking = false;
+    this.busy = false;
+    this.chess = new Chess();
+    this.uciHistory = [];
+    this.lastOpeningName = null;
+    this.selectedSquare = null;
+    this.lessonSolved = false;
+    this.scene.clearHint();
+    this.scene.effects.clearAll();
+    this.scene.syncBoard(this.chess.board());
+    this.scene.setSelection(null, []);
+    this.scene.setOrientation(this.playerColor, animateCamera);
+    this.dom.coachCard.hidden = true;
+    this._renderSettingsUI();
+    this._updateHUD();
+
+    if (this.isVsAI && this.chess.turn() !== this.playerColor) {
+      this._triggerAIMove();
+    }
+  }
+
+  startLesson(lesson) {
+    this._gameToken++;
+    this.ai.cancelAll();
+    this.aiThinking = false;
+    this.busy = false;
+    this.activeLesson = lesson;
+    this.lessonSolved = false;
+    this.chess = new Chess(lesson.fen);
+    this.uciHistory = [];
+    this.selectedSquare = null;
+    this.scene.clearHint();
+    this.scene.effects.clearAll();
+    this.scene.syncBoard(this.chess.board());
+    this.scene.setSelection(null, []);
+    this.scene.setOrientation(lesson.playerColor, true);
+    this._renderSettingsUI();
+    this._updateHUD();
+
+    this._showCoach({
+      tag: `Lição · ${lesson.category}`,
+      title: lesson.title,
+      lines: [lesson.goal],
+      actions: [
+        { label: 'Mostrar seta', primary: false, onClick: () => {
+          this.scene.showHint(lesson.hintMove.from, lesson.hintMove.to);
+          this._showCoach({
+            tag: `Dica · ${lesson.category}`,
+            title: lesson.title,
+            lines: [lesson.goal, lesson.hintText],
+            actions: [
+              { label: 'Sair da lição', onClick: () => { this.activeLesson = null; this.startNewGame(); } },
+            ],
+          });
+        } },
+        { label: 'Sair da lição', onClick: () => { this.activeLesson = null; this.startNewGame(); } },
+      ],
+    });
+  }
+
+  handleHoverPiece(info) {
+    if (!info || !this.dom.coachCard.hidden) {
+      this.dom.hoverPill.hidden = true;
+      return;
+    }
+    const spec = this.theme.pieces[info.color][info.type];
+    this.dom.hoverGlyph.textContent = PIECE_GLYPHS[info.color][info.type];
+    this.dom.hoverTitle.textContent = `${spec.title} (${info.square})`;
+    this.dom.hoverSub.textContent = `${PIECE_NAMES_PT[info.type]} · ${this.theme.factions[info.color].name}`;
+    this.dom.hoverPill.hidden = false;
+  }
+
+  async handleSquareClick(square) {
+    this.sound.unlock();
+    if (this.busy || this.aiThinking || this.pendingPromo) return;
+    if (this.chess.isGameOver()) return;
+    if (this.isVsAI && this.chess.turn() !== this.playerColor) return;
+    if (this.activeLesson && this.lessonSolved) return;
+
+    const turn = this.chess.turn();
+    const clickedPiece = this.chess.get(square);
+
+    // If a piece is already selected, try moving to `square`
+    if (this.selectedSquare) {
+      if (square === this.selectedSquare) {
+        this.selectedSquare = null;
+        this.scene.setSelection(null, []);
+        return;
+      }
+
+      const legal = this.chess.moves({ square: this.selectedSquare, verbose: true });
+      const matching = legal.filter((m) => m.to === square);
+      if (matching.length > 0) {
+        const from = this.selectedSquare;
+        this.selectedSquare = null;
+        this.scene.setSelection(null, []);
+        this.scene.clearHint();
+
+        let promotion = undefined;
+        if (matching.some((m) => m.promotion)) {
+          promotion = await this._askPromotion(turn);
+        }
+        await this._executeMove({ from, to: square, promotion }, true);
+        return;
+      }
+    }
+
+    // Select own piece
+    if (clickedPiece && clickedPiece.color === turn) {
+      const legal = this.chess.moves({ square, verbose: true });
+      this.selectedSquare = square;
+      this.scene.setSelection(square, legal);
+      this.sound.playSelect(turn);
+    } else if (this.selectedSquare) {
+      this.sound.playIllegal();
+      this.selectedSquare = null;
+      this.scene.setSelection(null, []);
+    }
+  }
+
+  _askPromotion(color) {
+    return new Promise((resolve) => {
+      this.pendingPromo = resolve;
+      this.dom.promoGrid.innerHTML = '';
+      for (const type of ['q', 'r', 'b', 'n']) {
+        const spec = this.theme.pieces[color][type];
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'promo-btn';
+        btn.innerHTML = `
+          <img src="${spec.img}" alt="${spec.title}" />
+          <strong>${PIECE_GLYPHS[color][type]} ${PIECE_NAMES_PT[type]}</strong>
+        `;
+        btn.addEventListener('click', () => {
+          this.dom.modalPromo.hidden = true;
+          this.pendingPromo = null;
+          resolve(type);
+        });
+        this.dom.promoGrid.appendChild(btn);
+      }
+      this.dom.modalPromo.hidden = false;
+    });
+  }
+
+  async _executeMove(moveInput, isHuman) {
+    const token = this._gameToken;
+    const fenBefore = this.chess.fen();
+    const move = this.chess.move(moveInput);
+    if (!move) {
+      this.sound.playIllegal();
+      return;
+    }
+
+    // Lesson check
+    if (this.activeLesson && isHuman) {
+      const uci = move.from + move.to + (move.promotion || '');
+      const ok = this.activeLesson.accepted.some((a) => uci.startsWith(a));
+      if (!ok) {
+        this.chess.undo();
+        this.sound.playIllegal();
+        this._showCoach({
+          tag: 'Quase lá!',
+          variant: 'warning',
+          title: 'Esse lance não é o ideal da lição',
+          lines: [this.activeLesson.hintText],
+          actions: [
+            { label: 'Mostrar seta', primary: true, onClick: () => this.scene.showHint(this.activeLesson.hintMove.from, this.activeLesson.hintMove.to) },
+          ],
+        });
+        return;
+      }
+    }
+
+    this.uciHistory.push(move.from + move.to + (move.promotion || ''));
+    this.busy = true;
+    this.dom.btnUndo.disabled = true;
+    this.dom.btnHint.disabled = true;
+    this.dom.hoverPill.hidden = true;
+
+    const isCheckmate = this.chess.isCheckmate();
+    const isCheck = this.chess.inCheck();
+
+    await this.scene.animateMove(move, {
+      isCheck,
+      isCheckmate,
+      nextBoard: this.chess.board(),
+    });
+
+    if (token !== this._gameToken) return;
+    this.busy = false;
+    this._syncMarkers(move);
+    this._updateHUD();
+
+    // Handle lesson completion
+    if (this.activeLesson && isHuman) {
+      this.lessonSolved = true;
+      this._updateHUD();
+      if (!this.prefs.completedLessons.includes(this.activeLesson.id)) {
+        this.prefs.completedLessons.push(this.activeLesson.id);
+        savePrefs(this.prefs);
+      }
+      this.sound.playLessonSuccess();
+      const idx = LESSONS.findIndex((l) => l.id === this.activeLesson.id);
+      const next = LESSONS[idx + 1] || null;
+      const actions = [];
+      if (next) {
+        actions.push({ label: 'Próxima lição →', primary: true, onClick: () => this.startLesson(next) });
+      }
+      actions.push({ label: 'Voltar ao jogo', onClick: () => { this.activeLesson = null; this.startNewGame(); } });
+      this._showCoach({
+        tag: 'Lição concluída!',
+        variant: 'success',
+        title: `Parabéns! (${move.san})`,
+        lines: [this.activeLesson.success],
+        actions,
+      });
+      return;
+    }
+
+    // Check game over
+    if (this.chess.isGameOver()) {
+      this._handleGameOver(move);
+      return;
+    }
+
+    // Coach: opening detector & gentle blunder check for human moves
+    if (isHuman && this.isVsAI) {
+      const blunder = this.prefs.coachWarnings
+        ? evaluatePlayerBlunder(this.chess.fen(), move, move.color)
+        : null;
+      if (blunder && blunder.severity === 'warning') {
+        this._showCoach({
+          tag: 'Treinador · Aviso',
+          variant: 'warning',
+          title: blunder.title,
+          lines: [blunder.message],
+          actions: [
+            { label: 'Desfazer lance', primary: true, onClick: () => this.undoMove() },
+            { label: 'Continuar mesmo assim', onClick: () => { this.dom.coachCard.hidden = true; this._triggerAIMove(); } },
+          ],
+        });
+        return; // Pause briefly so dad can actually undo before the AI grabs his piece!
+      }
+
+      const op = detectOpening(this.uciHistory);
+      if (op && op.name !== this.lastOpeningName && this.uciHistory.length <= 8) {
+        this.lastOpeningName = op.name;
+        this._showCoach({
+          tag: 'Abertura identificada',
+          title: op.name,
+          lines: [op.tip],
+          actions: [],
+        });
+      }
+
+      this._triggerAIMove();
+    } else if (isHuman && !this.isVsAI) {
+      const op = detectOpening(this.uciHistory);
+      if (op && op.name !== this.lastOpeningName && this.uciHistory.length <= 8) {
+        this.lastOpeningName = op.name;
+        this._showCoach({ tag: 'Abertura', title: op.name, lines: [op.tip] });
+      }
+      // Also remind PvP when hint/fen changes
+      void fenBefore;
+    }
+  }
+
+  async _triggerAIMove() {
+    if (this.chess.isGameOver() || this.activeLesson) return;
+    const token = this._gameToken;
+    this.aiThinking = true;
+    this._updateHUD();
+
+    try {
+      // Natural brief pause so the move feels composed
+      await new Promise((r) => setTimeout(r, 260));
+      if (token !== this._gameToken) return;
+      const res = await this.ai.getBestMove(this.chess.fen(), this.prefs.difficulty);
+      if (token !== this._gameToken || res.cancelled || !res.move) return;
+      this.aiThinking = false;
+      await this._executeMove(res.move, false);
+    } catch (err) {
+      console.error('AI move failed:', err);
+      this.aiThinking = false;
+      this._updateHUD();
+    }
+  }
+
+  undoMove() {
+    if (this.busy) return;
+    if (this.activeLesson) {
+      this.startLesson(this.activeLesson);
+      return;
+    }
+    this._gameToken++;
+    this.ai.cancelAll();
+    this.aiThinking = false;
+    this.scene.clearHint();
+    this.selectedSquare = null;
+    this.scene.setSelection(null, []);
+    this.dom.coachCard.hidden = true;
+
+    if (this.chess.history().length === 0) return;
+    if (this.isVsAI) {
+      // Undo back to the human's turn
+      const undone1 = this.chess.undo();
+      if (undone1) this.uciHistory.pop();
+      if (this.chess.turn() !== this.playerColor && this.chess.history().length > 0) {
+        const undone2 = this.chess.undo();
+        if (undone2) this.uciHistory.pop();
+      }
+    } else {
+      const undone = this.chess.undo();
+      if (undone) this.uciHistory.pop();
+    }
+
+    this.scene.syncBoard(this.chess.board());
+    const hist = this.chess.history({ verbose: true });
+    this._syncMarkers(hist[hist.length - 1] || null);
+    this._updateHUD();
+  }
+
+  async requestHint() {
+    if (this.busy || this.aiThinking || this.chess.isGameOver()) return;
+    if (this.activeLesson) {
+      this.scene.showHint(this.activeLesson.hintMove.from, this.activeLesson.hintMove.to);
+      this._showCoach({
+        tag: `Dica · ${this.activeLesson.category}`,
+        title: this.activeLesson.title,
+        lines: [this.activeLesson.goal, this.activeLesson.hintText],
+      });
+      return;
+    }
+
+    this.dom.btnHint.disabled = true;
+    this._showCoach({
+      tag: 'Treinador',
+      title: 'Analisando a posição...',
+      lines: ['Buscando o melhor lance e preparando a explicação.'],
+    });
+
+    try {
+      const fen = this.chess.fen();
+      const res = await this.ai.analyze(fen, { topN: 3, depth: 3, timeMs: 650 });
+      if (res.cancelled || !res.candidates || res.candidates.length === 0) return;
+      const best = res.candidates[0];
+      this.scene.showHint(best.from, best.to);
+      const exp = explainMove(fen, best, best.score);
+      this._showCoach({
+        tag: `Dica · ${exp.tag}`,
+        title: exp.title,
+        lines: exp.reasons,
+        actions: [
+          {
+            label: 'Jogar esta dica',
+            primary: true,
+            onClick: () => {
+              this.dom.coachCard.hidden = true;
+              this.scene.clearHint();
+              this._executeMove({ from: best.from, to: best.to, promotion: best.promotion || 'q' }, true);
+            },
+          },
+          { label: 'Entendi', onClick: () => { this.dom.coachCard.hidden = true; } },
+        ],
+      });
+    } catch (err) {
+      console.error('Hint failed:', err);
+      this.dom.coachCard.hidden = true;
+    } finally {
+      this.dom.btnHint.disabled = false;
+    }
+  }
+
+  _showCoach({ tag = 'Treinador', title = '', lines = [], actions = [], variant = '' }) {
+    this.dom.hoverPill.hidden = true;
+    this.dom.coachCard.className = `coach-card${variant ? ` is-${variant}` : ''}`;
+    this.dom.coachTag.textContent = tag;
+    this.dom.coachTitle.textContent = title;
+    this.dom.coachBody.innerHTML = '';
+    for (const line of lines) {
+      const p = document.createElement('p');
+      p.textContent = line;
+      this.dom.coachBody.appendChild(p);
+    }
+    this.dom.coachActions.innerHTML = '';
+    for (const act of actions) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = act.primary ? 'btn-primary' : 'btn-secondary';
+      b.textContent = act.label;
+      b.addEventListener('click', act.onClick);
+      this.dom.coachActions.appendChild(b);
+    }
+    this.dom.coachCard.hidden = false;
+  }
+
+  _computeMaterial() {
+    const start = { p: 8, n: 2, b: 2, r: 2, q: 1 };
+    const count = { w: { p: 0, n: 0, b: 0, r: 0, q: 0 }, b: { p: 0, n: 0, b: 0, r: 0, q: 0 } };
+    for (const row of this.chess.board()) {
+      for (const c of row) {
+        if (c && c.type !== 'k') count[c.color][c.type]++;
+      }
+    }
+    let wScore = 0;
+    let bScore = 0;
+    for (const t of ['q', 'r', 'b', 'n', 'p']) {
+      wScore += count.w[t] * PIECE_VALUES[t];
+      bScore += count.b[t] * PIECE_VALUES[t];
+    }
+    const lostByB = [];
+    const lostByW = [];
+    for (const t of ['q', 'r', 'b', 'n', 'p']) {
+      for (let i = 0; i < Math.max(0, start[t] - count.b[t]); i++) lostByB.push(PIECE_GLYPHS.b[t]);
+      for (let i = 0; i < Math.max(0, start[t] - count.w[t]); i++) lostByW.push(PIECE_GLYPHS.w[t]);
+    }
+    return { diff: wScore - bScore, lostByB, lostByW };
+  }
+
+  _syncMarkers(lastMove = null) {
+    let checkSquare = null;
+    if (this.chess.inCheck()) {
+      const turn = this.chess.turn();
+      for (const row of this.chess.board()) {
+        for (const c of row) {
+          if (c && c.type === 'k' && c.color === turn) checkSquare = c.square;
+        }
+      }
+    }
+    const { diff } = this._computeMaterial();
+    this.scene.setBoardMarkers({
+      lastMove: lastMove ? { from: lastMove.from, to: lastMove.to } : null,
+      checkSquare,
+      advantage: diff,
+    });
+  }
+
+  _updateHUD() {
+    const turn = this.chess.turn();
+    const inCheck = this.chess.inCheck();
+    const isOver = this.chess.isGameOver();
+    this.dom.statusDot.className = `status-dot ${turn === 'w' ? 'is-white' : 'is-black'}`;
+    this.dom.statusPill.classList.toggle('is-check', inCheck && !isOver);
+    this.dom.statusPill.classList.toggle('is-thinking', this.aiThinking);
+
+    if (isOver) {
+      this.dom.statusText.textContent = this.chess.isCheckmate() ? 'Xeque-Mate!' : 'Empate';
+    } else if (this.aiThinking) {
+      this.dom.statusText.textContent = 'Computador pensando...';
+    } else if (this.activeLesson) {
+      this.dom.statusText.textContent = this.lessonSolved
+        ? 'Lição concluída!'
+        : `Lição · Jogam ${turn === 'w' ? 'Brancas' : 'Pretas'}`;
+    } else if (this.isVsAI) {
+      this.dom.statusText.textContent = turn === this.playerColor
+        ? `${inCheck ? 'XEQUE! ' : ''}Sua vez — ${turn === 'w' ? 'Brancas' : 'Pretas'}`
+        : `Vez do computador — ${turn === 'w' ? 'Brancas' : 'Pretas'}`;
+    } else {
+      this.dom.statusText.textContent = `${inCheck ? 'XEQUE! ' : ''}Vez das ${turn === 'w' ? 'Brancas' : 'Pretas'}`;
+    }
+
+    const { diff, lostByB, lostByW } = this._computeMaterial();
+    if (diff !== 0 && !this.activeLesson) {
+      const myDiff = this.playerColor === 'w' ? diff : -diff;
+      this.dom.advantageBadge.textContent = myDiff > 0 ? `+${myDiff}` : `${myDiff}`;
+      this.dom.advantageBadge.hidden = false;
+    } else {
+      this.dom.advantageBadge.hidden = true;
+    }
+
+    if (this.activeLesson) {
+      this.dom.capturedBar.textContent = '';
+    } else {
+      this.dom.capturedBar.textContent = [lostByB.join(''), lostByW.join('')].filter(Boolean).join('   ');
+    }
+
+    this.dom.btnUndo.disabled = this.busy || (!this.activeLesson && this.chess.history().length === 0);
+    this.dom.btnHint.disabled = this.busy || this.aiThinking || isOver;
+  }
+
+  _handleGameOver(lastMove) {
+    let title = 'Empate';
+    let desc = 'A partida terminou empatada.';
+    let badge = '½';
+    let soundType = 'draw';
+
+    if (this.chess.isCheckmate()) {
+      const winner = lastMove.color;
+      badge = winner === 'w' ? '♔' : '♚';
+      const winnerName = this.theme.factions[winner].name;
+      if (this.isVsAI) {
+        if (winner === this.playerColor) {
+          title = 'Vitória por Xeque-Mate!';
+          desc = `Parabéns! ${winnerName} venceu a batalha com maestria.`;
+          soundType = 'win';
+        } else {
+          title = 'Xeque-Mate';
+          desc = `O computador (${winnerName}) venceu desta vez. Que tal uma revanche?`;
+          soundType = 'loss';
+        }
+      } else {
+        title = `Vitória das ${winner === 'w' ? 'Brancas' : 'Pretas'}!`;
+        desc = `${winnerName} aplicou xeque-mate.`;
+        soundType = 'win';
+      }
+    } else if (this.chess.isStalemate()) {
+      desc = 'Afogamento — o lado da vez não tem lances legais e não está em xeque.';
+    } else if (this.chess.isInsufficientMaterial()) {
+      desc = 'Material insuficiente para aplicar xeque-mate.';
+    } else if (this.chess.isThreefoldRepetition()) {
+      desc = 'Empate por repetição da mesma posição três vezes.';
+    }
+
+    this.sound.playGameOver(soundType);
+    this.dom.gameoverBadge.textContent = badge;
+    this.dom.gameoverTitle.textContent = title;
+    this.dom.gameoverDesc.textContent = desc;
+    this.openModal(this.dom.modalGameOver);
+  }
+}
+
+window.__xadrez = new XadrezApp();

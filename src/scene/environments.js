@@ -1,0 +1,515 @@
+import * as THREE from 'three';
+import {
+  getChamberFloorTexture,
+  getCoordTexture,
+  getGlowTexture,
+  getRingInscriptionTexture,
+  getStoneMaps,
+} from './textures.js';
+
+export const TILE_SIZE = 1.0;
+const FILES = 'abcdefgh';
+const envTexLoader = new THREE.TextureLoader();
+
+export function squareToWorld(square, y = 0) {
+  const file = square.charCodeAt(0) - 97; // 0..7
+  const rank = parseInt(square[1], 10);   // 1..8
+  return new THREE.Vector3((file - 3.5) * TILE_SIZE, y, (4.5 - rank) * TILE_SIZE);
+}
+
+export function worldToSquare(x, z) {
+  const file = Math.floor(x / TILE_SIZE + 4);
+  const rank = 8 - Math.floor(z / TILE_SIZE + 4);
+  if (file < 0 || file > 7 || rank < 1 || rank > 8) return null;
+  return FILES[file] + rank;
+}
+
+function makeBrazier(scale, stoneMat, metalMat, flameHex, glowTex, phase) {
+  const g = new THREE.Group();
+  const ped = new THREE.Mesh(new THREE.CylinderGeometry(0.16 * scale, 0.24 * scale, 0.36 * scale, 8), stoneMat);
+  ped.position.y = 0.18 * scale;
+  g.add(ped);
+  const bowl = new THREE.Mesh(new THREE.ConeGeometry(0.28 * scale, 0.22 * scale, 8), metalMat);
+  bowl.rotation.x = Math.PI;
+  bowl.position.y = 0.44 * scale;
+  g.add(bowl);
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(0.27 * scale, 0.025 * scale, 6, 14), metalMat);
+  rim.rotation.x = Math.PI / 2;
+  rim.position.y = 0.54 * scale;
+  g.add(rim);
+  const flame = new THREE.Mesh(new THREE.ConeGeometry(0.16 * scale, 0.42 * scale, 6), new THREE.MeshBasicMaterial({ color: flameHex }));
+  flame.position.y = 0.72 * scale;
+  g.add(flame);
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0.9 }));
+  sprite.position.y = 0.76 * scale;
+  sprite.scale.set(1.35 * scale, 1.55 * scale, 1);
+  g.add(sprite);
+  return { group: g, flame, sprite, scale, phase };
+}
+
+function buildBoard(theme) {
+  const env = theme.environment;
+  const isHP = theme.id === 'harry-potter';
+  const group = new THREE.Group();
+  group.name = 'chess-board';
+
+  const lightMaps = getStoneMaps(theme.factions.w.textureStyle, 11);
+  const darkMaps = getStoneMaps(theme.factions.b.textureStyle === 'forged-iron' ? 'basalt' : theme.factions.b.textureStyle, 29);
+
+  const lightMat = new THREE.MeshStandardMaterial({
+    color: env.lightTile, map: lightMaps.map, bumpMap: lightMaps.bumpMap, bumpScale: 0.012, roughness: 0.34, metalness: 0.06,
+  });
+  const darkMat = new THREE.MeshStandardMaterial({
+    color: env.darkTile, map: darkMaps.map, bumpMap: darkMaps.bumpMap, bumpScale: 0.015, roughness: 0.4, metalness: 0.14,
+  });
+
+  const tileGeo = new THREE.BoxGeometry(TILE_SIZE * 0.988, 0.16, TILE_SIZE * 0.988);
+  const tileMeshes = [];
+  for (let r = 1; r <= 8; r++) {
+    for (let f = 0; f < 8; f++) {
+      const sq = FILES[f] + r;
+      const isLight = (f + r) % 2 === 1;
+      const mesh = new THREE.Mesh(tileGeo, isLight ? lightMat : darkMat);
+      mesh.position.copy(squareToWorld(sq, -0.08));
+      mesh.receiveShadow = true;
+      mesh.userData = { square: sq, isTile: true };
+      group.add(mesh);
+      tileMeshes.push(mesh);
+    }
+  }
+
+  const grout = new THREE.Mesh(
+    new THREE.BoxGeometry(8.08, 0.15, 8.08),
+    new THREE.MeshStandardMaterial({ color: 0x16161a, roughness: 0.9 })
+  );
+  grout.position.y = -0.085;
+  grout.receiveShadow = true;
+  group.add(grout);
+
+  const frameMat = new THREE.MeshStandardMaterial({
+    color: env.frameColor, bumpMap: darkMaps.bumpMap, bumpScale: 0.02, roughness: 0.56, metalness: 0.2,
+  });
+  const metalMat = new THREE.MeshStandardMaterial({ color: env.frameMetal, roughness: 0.3, metalness: 0.8 });
+
+  const borderW = 0.68;
+  const sideLen = 8 + borderW * 2;
+  for (const s of [
+    { w: sideLen, d: borderW, x: 0, z: 4 + borderW / 2 },
+    { w: sideLen, d: borderW, x: 0, z: -(4 + borderW / 2) },
+    { w: borderW, d: 8, x: -(4 + borderW / 2), z: 0 },
+    { w: borderW, d: 8, x: 4 + borderW / 2, z: 0 },
+  ]) {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(s.w, 0.24, s.d), frameMat);
+    m.position.set(s.x, -0.1, s.z);
+    m.receiveShadow = true;
+    m.castShadow = true;
+    group.add(m);
+  }
+
+  const trimT = 0.05;
+  for (const s of [
+    { w: 8.14, d: trimT, x: 0, z: 4.04 },
+    { w: 8.14, d: trimT, x: 0, z: -4.04 },
+    { w: trimT, d: 8.14, x: -4.04, z: 0 },
+    { w: trimT, d: 8.14, x: 4.04, z: 0 },
+    { w: sideLen + 0.04, d: 0.04, x: 0, z: sideLen / 2 },
+    { w: sideLen + 0.04, d: 0.04, x: 0, z: -sideLen / 2 },
+    { w: 0.04, d: sideLen + 0.04, x: -sideLen / 2, z: 0 },
+    { w: 0.04, d: sideLen + 0.04, x: sideLen / 2, z: 0 },
+  ]) {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(s.w, 0.035, s.d), metalMat);
+    m.position.set(s.x, 0.02, s.z);
+    group.add(m);
+  }
+
+  // Sculpted glowing miniature corner braziers (gold on White side, emerald/ember on Black side)
+  const warmGlow = getGlowTexture('rgba(255,238,180,1)', 'rgba(255,155,40,0.45)');
+  const darkGlow = isHP
+    ? getGlowTexture('rgba(160,255,215,1)', 'rgba(30,220,145,0.45)')
+    : getGlowTexture('rgba(255,190,110,1)', 'rgba(255,75,18,0.5)');
+  const cornerFlames = [];
+  let ci = 0;
+  for (const sx of [-4.4, 4.4]) {
+    for (const sz of [-4.4, 4.4]) {
+      const isDarkSide = sz < 0;
+      const br = makeBrazier(
+        0.72, frameMat, metalMat,
+        isDarkSide ? (isHP ? 0x3ef0a8 : 0xff7626) : 0xffcb66,
+        isDarkSide ? darkGlow : warmGlow,
+        ci++ * 1.4
+      );
+      br.group.position.set(sx, 0.02, sz);
+      group.add(br.group);
+      cornerFlames.push(br);
+    }
+  }
+
+  // Coordinate labels A-H and 1-8
+  const labelGeo = new THREE.PlaneGeometry(0.34, 0.34);
+  for (let i = 0; i < 8; i++) {
+    const fMat = new THREE.MeshBasicMaterial({ map: getCoordTexture(FILES[i].toUpperCase(), env.coordColor), transparent: true, depthWrite: false });
+    const fSouth = new THREE.Mesh(labelGeo, fMat);
+    fSouth.rotation.x = -Math.PI / 2; fSouth.position.set((i - 3.5) * TILE_SIZE, 0.028, 4.36); group.add(fSouth);
+    const fNorth = new THREE.Mesh(labelGeo, fMat);
+    fNorth.rotation.x = -Math.PI / 2; fNorth.rotation.z = Math.PI; fNorth.position.set((i - 3.5) * TILE_SIZE, 0.028, -4.36); group.add(fNorth);
+
+    const rMat = new THREE.MeshBasicMaterial({ map: getCoordTexture(String(i + 1), env.coordColor), transparent: true, depthWrite: false });
+    const rWest = new THREE.Mesh(labelGeo, rMat);
+    rWest.rotation.x = -Math.PI / 2; rWest.position.set(-4.36, 0.028, (3.5 - i) * TILE_SIZE); group.add(rWest);
+    const rEast = new THREE.Mesh(labelGeo, rMat);
+    rEast.rotation.x = -Math.PI / 2; rEast.position.set(4.36, 0.028, (3.5 - i) * TILE_SIZE); group.add(rEast);
+  }
+
+  // Two-tier carved stone dais plinth
+  const plinth1 = new THREE.Mesh(
+    new THREE.BoxGeometry(10.1, 0.36, 10.1),
+    new THREE.MeshStandardMaterial({ color: 0x222026, roughness: 0.72, metalness: 0.14 })
+  );
+  plinth1.position.y = -0.39; plinth1.receiveShadow = true; group.add(plinth1);
+  const plinth2 = new THREE.Mesh(
+    new THREE.BoxGeometry(11.0, 0.24, 11.0),
+    new THREE.MeshStandardMaterial({ color: 0x1a191e, roughness: 0.78 })
+  );
+  plinth2.position.y = -0.68; plinth2.receiveShadow = true; group.add(plinth2);
+
+  return { group, tileMeshes, cornerFlames };
+}
+
+function addPanoramicCylinder(group, url, { radius = 34, height = 28, y = 7.5, repeatX = 2, mirror = true, rotY = 0, tint = 0xffffff, fallbackColor = 0x141824 } = {}) {
+  const mat = new THREE.MeshBasicMaterial({
+    color: fallbackColor,
+    side: THREE.BackSide,
+    fog: false,
+    depthWrite: false,
+  });
+  const cyl = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, height, 48, 1, true), mat);
+  cyl.position.y = y;
+  cyl.rotation.y = rotY;
+  group.add(cyl);
+
+  envTexLoader.load(url, (tex) => {
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = mirror ? THREE.MirroredRepeatWrapping : THREE.RepeatWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.repeat.set(repeatX, 1);
+    mat.map = tex;
+    mat.color.setHex(tint);
+    mat.needsUpdate = true;
+  });
+  return cyl;
+}
+
+function buildGothicChamber(group) {
+  // 1. 360-degree painted Hogwarts Great Hall / Wizard Chess Chamber panoramic backdrop
+  // Centered vertically (y=5.6) so the arched moonlit Gothic windows, banners & torches shine right in the gameplay view!
+  addPanoramicCylinder(group, './themes/harry-potter/backdrop-hall.jpg', {
+    radius: 32, height: 26, y: 5.6, repeatX: 2, mirror: true, tint: 0xe8e0d6, fallbackColor: 0x151926,
+  });
+
+  // Enchanted starry vaulted ceiling cap overhead
+  const ceilMat = new THREE.MeshBasicMaterial({ color: 0x0d1222, side: THREE.BackSide, fog: false });
+  const ceil = new THREE.Mesh(new THREE.SphereGeometry(35, 24, 12, 0, Math.PI * 2, 0, Math.PI * 0.42), ceilMat);
+  ceil.position.y = 6.5;
+  group.add(ceil);
+
+  // Twinkling stars on enchanted ceiling
+  const starCount = 160;
+  const starPos = new Float32Array(starCount * 3);
+  for (let i = 0; i < starCount; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const r = 4 + Math.random() * 26;
+    starPos[i * 3] = Math.cos(a) * r;
+    starPos[i * 3 + 1] = 17 + Math.random() * 9;
+    starPos[i * 3 + 2] = Math.sin(a) * r;
+  }
+  const starGeo = new THREE.BufferGeometry();
+  starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+  group.add(new THREE.Points(starGeo, new THREE.PointsMaterial({ color: 0xffecc2, size: 0.22, transparent: true, opacity: 0.85, fog: false })));
+
+  // 2. Rich radial flagstone & bronze compass 3D chamber floor (with baked golden torchlight pools!)
+  const wallMaps = getStoneMaps('gothic-wall', 77);
+  const stoneMat = new THREE.MeshStandardMaterial({
+    color: 0x3b3e48, map: wallMaps.map, bumpMap: wallMaps.bumpMap, bumpScale: 0.03, roughness: 0.82,
+  });
+  const trimStoneMat = new THREE.MeshStandardMaterial({ color: 0x524e48, roughness: 0.68, metalness: 0.16 });
+  const floor = new THREE.Mesh(
+    new THREE.CircleGeometry(35, 48),
+    new THREE.MeshBasicMaterial({ map: getChamberFloorTexture('harry-potter') })
+  );
+  floor.rotation.x = -Math.PI / 2;
+  floor.position.y = -0.8;
+  group.add(floor);
+
+  const flameGlow = getGlowTexture('rgba(255,238,175,1)', 'rgba(255,142,32,0.48)');
+  const braziers = [];
+  const ironMat = new THREE.MeshStandardMaterial({ color: 0x202227, metalness: 0.82, roughness: 0.4 });
+  const flameMat = new THREE.MeshBasicMaterial({ color: 0xffcc66 });
+
+  // 3. 4 slender Gothic stone pillars positioned strictly on the outer left/right flanks
+  // (leaves the central painted Hogwarts arches, moonlit windows & banners 100% unobstructed!)
+  for (const angle of [-Math.PI * 0.14, Math.PI * 0.14, Math.PI * 0.86, Math.PI * 1.14]) {
+    const dist = 16.5;
+    const pGroup = new THREE.Group();
+    pGroup.position.set(Math.cos(angle) * dist, -0.8, Math.sin(angle) * dist);
+    const base1 = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.55, 1.9), trimStoneMat);
+    base1.position.y = 0.27; pGroup.add(base1);
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.56, 0.66, 15.5, 12), stoneMat);
+    shaft.position.y = 8.2; pGroup.add(shaft);
+    const collar = new THREE.Mesh(new THREE.TorusGeometry(0.68, 0.09, 6, 14), trimStoneMat);
+    collar.rotation.x = Math.PI / 2; collar.position.y = 15.6; pGroup.add(collar);
+    group.add(pGroup);
+  }
+
+  // 4. 8 sculpted standing stone fire braziers ringing the chamber floor
+  for (let i = 0; i < 8; i++) {
+    const angle = (i / 8) * Math.PI * 2 + Math.PI / 8;
+    const dist = 10.6;
+    const br = makeBrazier(1.4, trimStoneMat, ironMat, 0xffc65c, flameGlow, i * 1.15);
+    br.group.position.set(Math.cos(angle) * dist, -0.8, Math.sin(angle) * dist);
+    group.add(br.group);
+    braziers.push(br);
+  }
+
+  // Warm flickering torch bounce lights (auto-disabled in Low/no-GPU mode)
+  const torchLightA = new THREE.PointLight(0xffa447, 26, 24, 1.4);
+  torchLightA.position.set(-8.0, 4.2, -5.5); group.add(torchLightA);
+  const torchLightB = new THREE.PointLight(0xffa447, 26, 24, 1.4);
+  torchLightB.position.set(8.0, 4.2, 4.5); group.add(torchLightB);
+
+  // 5. 42 high floating glowing wax candles
+  const candles = [];
+  const waxMat = new THREE.MeshStandardMaterial({ color: 0xf7efdc, roughness: 0.6 });
+  const candleGeo = new THREE.CylinderGeometry(0.055, 0.06, 0.44, 7);
+  const cFlameGeo = new THREE.ConeGeometry(0.04, 0.16, 5);
+  for (let i = 0; i < 42; i++) {
+    const ang = (i / 42) * Math.PI * 2 + (i % 5) * 0.13;
+    const rad = 9.4 + (i % 5) * 1.55;
+    const baseY = 6.5 + (i % 5) * 1.25;
+    const cg = new THREE.Group();
+    cg.position.set(Math.cos(ang) * rad, baseY, Math.sin(ang) * rad);
+    cg.add(new THREE.Mesh(candleGeo, waxMat));
+    const fl = new THREE.Mesh(cFlameGeo, flameMat);
+    fl.position.y = 0.31; cg.add(fl);
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: flameGlow, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0.88 }));
+    sp.position.y = 0.32; sp.scale.set(0.82, 0.98, 1); cg.add(sp);
+    group.add(cg);
+    candles.push({ cg, sp, baseY, phase: i * 0.77, speed: 0.6 + (i % 5) * 0.14 });
+  }
+
+  // 6. Floating golden magical motes
+  const moteCount = 140;
+  const motePos = new Float32Array(moteCount * 3);
+  for (let i = 0; i < moteCount; i++) {
+    motePos[i * 3] = (Math.random() - 0.5) * 24;
+    motePos[i * 3 + 1] = 0.5 + Math.random() * 11;
+    motePos[i * 3 + 2] = (Math.random() - 0.5) * 24;
+  }
+  const moteGeo = new THREE.BufferGeometry();
+  moteGeo.setAttribute('position', new THREE.BufferAttribute(motePos, 3));
+  group.add(new THREE.Points(
+    moteGeo,
+    new THREE.PointsMaterial({ color: 0xffd888, size: 0.085, transparent: true, opacity: 0.6, depthWrite: false, blending: THREE.AdditiveBlending })
+  ));
+
+  return (time, dt, { inCheck = false } = {}) => {
+    const boost = inCheck ? 1.35 : 1.0;
+    for (const b of braziers) {
+      const flick = 0.88 + Math.sin(time * 7.2 + b.phase) * 0.09 + Math.sin(time * 13.7 + b.phase) * 0.05;
+      b.flame.scale.set(1, flick * boost, 1);
+      b.sprite.scale.set(1.35 * b.scale * flick * boost, 1.55 * b.scale * flick * boost, 1);
+    }
+    torchLightA.intensity = (26 + Math.sin(time * 6.5) * 3.5) * boost;
+    torchLightB.intensity = (26 + Math.cos(time * 7.1) * 3.5) * boost;
+    torchLightA.color.setHex(inCheck ? 0xff5a3d : 0xffa447);
+    torchLightB.color.setHex(inCheck ? 0xff5a3d : 0xffa447);
+
+    for (const c of candles) {
+      c.cg.position.y = c.baseY + Math.sin(time * c.speed + c.phase) * 0.24;
+      const f = 0.92 + Math.sin(time * 9 + c.phase) * 0.08;
+      c.sp.scale.set(0.82 * f, 0.98 * f, 1);
+    }
+    const pos = moteGeo.attributes.position.array;
+    for (let i = 0; i < moteCount; i++) {
+      pos[i * 3 + 1] += dt * 0.14;
+      pos[i * 3] += Math.sin(time * 0.6 + i) * dt * 0.06;
+      if (pos[i * 3 + 1] > 12) pos[i * 3 + 1] = 0.5;
+    }
+    moteGeo.attributes.position.needsUpdate = true;
+  };
+}
+
+function buildSplitHorizon(group) {
+  // 1. Seamless 360-degree blended Middle-earth panorama (-Z = Mordor/Mount Doom behind Black, +Z = Eregion/Númenor behind White)
+  // rotY=0 aligns u=0.5 (Mordor) directly behind Black (-Z) and u=0/1 (Eregion) directly behind White (+Z)!
+  addPanoramicCylinder(group, './themes/aneis-do-poder/backdrop-pano.jpg', {
+    radius: 36, height: 28, y: 5.4, repeatX: 1, mirror: false, rotY: 0, tint: 0xf0e9e0, fallbackColor: 0x1f1e27,
+  });
+
+  // Upper twilight sky cap
+  const skyCap = new THREE.Mesh(
+    new THREE.SphereGeometry(39, 24, 10, 0, Math.PI * 2, 0, Math.PI * 0.42),
+    new THREE.MeshBasicMaterial({ color: 0x1b1d2b, side: THREE.BackSide, fog: false })
+  );
+  skyCap.position.y = 7.5;
+  group.add(skyCap);
+
+  const marbleMaps = getStoneMaps('pearl-marble', 51);
+  const basaltMaps = getStoneMaps('basalt', 63);
+
+  // 2. Grand circular altar platform with glowing inscribed Ring-verse rim
+  const altar = new THREE.Mesh(
+    new THREE.CylinderGeometry(7.9, 8.3, 0.65, 56),
+    new THREE.MeshStandardMaterial({ color: 0x3a3631, bumpMap: basaltMaps.bumpMap, bumpScale: 0.02, roughness: 0.62 })
+  );
+  altar.position.y = -0.82; altar.receiveShadow = true; group.add(altar);
+
+  const ringBand = new THREE.Mesh(
+    new THREE.CylinderGeometry(8.02, 8.08, 0.28, 64, 1, true),
+    new THREE.MeshBasicMaterial({ map: getRingInscriptionTexture(), side: THREE.DoubleSide })
+  );
+  ringBand.position.y = -0.66; group.add(ringBand);
+
+  const goldArc = new THREE.Mesh(
+    new THREE.TorusGeometry(7.92, 0.08, 8, 44, Math.PI),
+    new THREE.MeshStandardMaterial({ color: 0xe0b95a, metalness: 0.84, roughness: 0.25, emissive: 0x5c4210, emissiveIntensity: 0.5 })
+  );
+  goldArc.rotation.x = Math.PI / 2; goldArc.position.y = -0.48; group.add(goldArc);
+
+  const emberArc = new THREE.Mesh(
+    new THREE.TorusGeometry(7.92, 0.08, 8, 44, Math.PI),
+    new THREE.MeshStandardMaterial({ color: 0x2b2828, metalness: 0.72, roughness: 0.38, emissive: 0xff5a14, emissiveIntensity: 1.0 })
+  );
+  emberArc.rotation.x = Math.PI / 2; emberArc.rotation.z = Math.PI; emberArc.position.y = -0.48; group.add(emberArc);
+
+  // 3. Baked split golden/lava reflective water moat floor
+  const water = new THREE.Mesh(
+    new THREE.CircleGeometry(39, 56),
+    new THREE.MeshBasicMaterial({ map: getChamberFloorTexture('aneis-do-poder') })
+  );
+  water.rotation.x = -Math.PI / 2; water.position.y = -1.16; group.add(water);
+
+  // 4. SOUTH / WHITE SIDE (+Z): Flanking slender Elven marble & gold columns + marble braziers
+  // (keeps the breathtaking Eregion towers & waterfalls panorama wide open right behind White!)
+  const elvenMat = new THREE.MeshStandardMaterial({ color: 0xf2ecde, map: marbleMaps.map, roughness: 0.36, metalness: 0.08 });
+  const goldMat = new THREE.MeshStandardMaterial({ color: 0xe2bc5c, metalness: 0.84, roughness: 0.24 });
+  const warmGlow = getGlowTexture('rgba(255,238,180,1)', 'rgba(255,165,45,0.48)');
+  const lavaGlow = getGlowTexture('rgba(255,180,95,1)', 'rgba(255,60,12,0.52)');
+  const braziers = [];
+
+  for (const a of [Math.PI * 0.1, Math.PI * 0.24, Math.PI * 0.76, Math.PI * 0.9]) {
+    const r = 15.8;
+    const col = new THREE.Group();
+    col.position.set(Math.cos(a) * r, -1.12, Math.sin(a) * r);
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.82, 0.65, 12), elvenMat);
+    base.position.y = 0.32; col.add(base);
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.46, 11.2, 12), elvenMat);
+    shaft.position.y = 5.9; col.add(shaft);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.48, 0.07, 8, 16), goldMat);
+    ring.rotation.x = Math.PI / 2; ring.position.y = 11.2; col.add(ring);
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.76, 0.38, 0.6, 12), elvenMat);
+    cap.position.y = 11.75; col.add(cap);
+    group.add(col);
+  }
+  for (const [bx, bz, idx] of [[-9.2, 5.8, 0], [-4.4, 9.6, 1], [4.4, 9.6, 2], [9.2, 5.8, 3]]) {
+    const br = makeBrazier(1.3, elvenMat, goldMat, 0xffd270, warmGlow, idx * 1.1);
+    br.group.position.set(bx, -1.1, bz); group.add(br.group); braziers.push(br);
+  }
+
+  // 5. NORTH / BLACK SIDE (-Z): Forged iron volcanic braziers + subtle Mount Doom atmospheric glow
+  // (lets the photorealistic painted Mount Doom & Barad-dûr panorama shine unobstructed behind Sauron!)
+  const rockMat = new THREE.MeshStandardMaterial({ color: 0x201d22, bumpMap: basaltMaps.bumpMap, bumpScale: 0.04, roughness: 0.9 });
+  const ironMat = new THREE.MeshStandardMaterial({ color: 0x242124, metalness: 0.8, roughness: 0.4 });
+  for (const [bx, bz, idx] of [[-9.2, -5.8, 4], [-4.4, -9.6, 5], [4.4, -9.6, 6], [9.2, -5.8, 7]]) {
+    const br = makeBrazier(1.35, rockMat, ironMat, 0xff6e1e, lavaGlow, idx * 1.3);
+    br.group.position.set(bx, -1.1, bz); group.add(br.group); braziers.push(br);
+  }
+  const volcanoGlow = getGlowTexture('rgba(255,148,42,0.55)', 'rgba(255,52,10,0.18)');
+  const vSprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: volcanoGlow, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+  vSprite.position.set(4.5, 7.8, -26.0); vSprite.scale.set(20, 13, 1); group.add(vSprite);
+
+  const sunLight = new THREE.PointLight(0xffd78a, 34, 30, 1.3);
+  sunLight.position.set(0, 6.5, 12); group.add(sunLight);
+  const lavaLight = new THREE.PointLight(0xff5a1a, 30, 30, 1.3);
+  lavaLight.position.set(4, 5.5, -12); group.add(lavaLight);
+
+  // 6. Golden mallorn leaves (South) & rising volcanic embers (North)
+  const leafCount = 75;
+  const leafPos = new Float32Array(leafCount * 3);
+  for (let i = 0; i < leafCount; i++) {
+    leafPos[i * 3] = (Math.random() - 0.5) * 26;
+    leafPos[i * 3 + 1] = 0.5 + Math.random() * 10;
+    leafPos[i * 3 + 2] = 2 + Math.random() * 15;
+  }
+  const leafGeo = new THREE.BufferGeometry();
+  leafGeo.setAttribute('position', new THREE.BufferAttribute(leafPos, 3));
+  group.add(new THREE.Points(leafGeo, new THREE.PointsMaterial({ color: 0xf7c552, size: 0.14, transparent: true, opacity: 0.85, depthWrite: false })));
+
+  const emberCount = 100;
+  const emberPos = new Float32Array(emberCount * 3);
+  for (let i = 0; i < emberCount; i++) {
+    emberPos[i * 3] = (Math.random() - 0.5) * 24;
+    emberPos[i * 3 + 1] = Math.random() * 10;
+    emberPos[i * 3 + 2] = -18 + Math.random() * 16;
+  }
+  const emberGeo = new THREE.BufferGeometry();
+  emberGeo.setAttribute('position', new THREE.BufferAttribute(emberPos, 3));
+  group.add(new THREE.Points(emberGeo, new THREE.PointsMaterial({ color: 0xff7722, size: 0.11, transparent: true, opacity: 0.88, depthWrite: false, blending: THREE.AdditiveBlending })));
+
+  return (time, dt, { advantage = 0, inCheck = false } = {}) => {
+    const bias = Math.max(-1, Math.min(1, advantage / 9));
+    sunLight.intensity = 34 + bias * 12;
+    lavaLight.intensity = (30 - bias * 12) * (inCheck ? 1.45 : 1.0) + Math.sin(time * 4.5) * 2.5;
+    emberArc.material.emissiveIntensity = 0.85 + Math.sin(time * 3.1) * 0.25 + (inCheck ? 0.6 : 0);
+    ringBand.material.map.offset.x = (time * 0.012) % 1;
+    const vg = 1 + Math.sin(time * 2.3) * 0.08 + (inCheck ? 0.22 : 0);
+    vSprite.scale.set(16 * vg, 11 * vg, 1);
+
+    for (const b of braziers) {
+      const flick = 0.88 + Math.sin(time * 6.8 + b.phase) * 0.1;
+      b.flame.scale.set(1, flick, 1);
+      b.sprite.scale.set(1.35 * b.scale * flick, 1.55 * b.scale * flick, 1);
+    }
+    const lp = leafGeo.attributes.position.array;
+    for (let i = 0; i < leafCount; i++) {
+      lp[i * 3 + 1] -= dt * 0.34;
+      lp[i * 3] += Math.sin(time * 1.1 + i) * dt * 0.28;
+      if (lp[i * 3 + 1] < 0) lp[i * 3 + 1] = 10 + Math.random() * 2;
+    }
+    leafGeo.attributes.position.needsUpdate = true;
+
+    const ep = emberGeo.attributes.position.array;
+    for (let i = 0; i < emberCount; i++) {
+      ep[i * 3 + 1] += dt * (0.55 + (i % 4) * 0.14);
+      ep[i * 3] += Math.cos(time * 1.4 + i) * dt * 0.2;
+      if (ep[i * 3 + 1] > 11.5) ep[i * 3 + 1] = -0.2;
+    }
+    emberGeo.attributes.position.needsUpdate = true;
+  };
+}
+
+export function createEnvironment(theme) {
+  const root = new THREE.Group();
+  root.name = `env-${theme.id}`;
+
+  const { group: boardGroup, tileMeshes, cornerFlames } = buildBoard(theme);
+  root.add(boardGroup);
+
+  const worldGroup = new THREE.Group();
+  const updateWorld = theme.environment.type === 'split-horizon'
+    ? buildSplitHorizon(worldGroup)
+    : buildGothicChamber(worldGroup);
+  root.add(worldGroup);
+
+  return {
+    root,
+    tileMeshes,
+    update: (time, dt, state) => {
+      for (const b of cornerFlames) {
+        const flick = 0.88 + Math.sin(time * 8.1 + b.phase) * 0.1;
+        b.flame.scale.set(1, flick, 1);
+        b.sprite.scale.set(1.35 * b.scale * flick, 1.55 * b.scale * flick, 1);
+      }
+      updateWorld(time, dt, state);
+    },
+  };
+}
