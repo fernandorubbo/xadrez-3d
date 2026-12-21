@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { PIECE_HEIGHTS } from '../themes/index.js';
 import { getStoneMaps } from './textures.js';
 import { WEAPON_ANCHORS } from './weaponAnchors.js';
@@ -1209,44 +1210,222 @@ function buildPawn(theme, color, mats) {
   return { body, head, shield, weapon, weaponL };
 }
 
-function lathe(pts, segs = 14) {
-  return new THREE.LatheGeometry(pts.map(([r, y]) => new THREE.Vector2(r, y)), segs);
+function lathe(pts, segs = 16) {
+  return new THREE.LatheGeometry(pts.map(([r, y]) => new THREE.Vector2(Math.max(0.001, r), y)), segs);
+}
+
+/** Normalizes a geometry into non-indexed position+normal arrays and applies an optional transform. */
+function makeClassicPart(rawGeo, { pos = null, rot = null, scale = null, role = 'body', outline = true } = {}) {
+  if (!rawGeo.attributes.normal) rawGeo.computeVertexNormals();
+  const g = rawGeo.index ? rawGeo.toNonIndexed() : rawGeo.clone();
+  rawGeo.dispose();
+  if (scale) g.scale(scale[0], scale[1], scale[2]);
+  if (rot) {
+    if (rot[0]) g.rotateX(rot[0]);
+    if (rot[1]) g.rotateY(rot[1]);
+    if (rot[2]) g.rotateZ(rot[2]);
+  }
+  if (pos) g.translate(pos[0], pos[1], pos[2]);
+  if (g.attributes.uv) g.deleteAttribute('uv');
+  return { geo: g, role, outline };
+}
+
+/** Merges parts into a single vertex-colored BufferGeometry with subtle vertical shading. */
+function mergeTintedParts(parts, palette, maxH) {
+  const colored = parts.map((p) => {
+    const g = p.geo.clone();
+    const pos = g.attributes.position;
+    const cols = new Float32Array(pos.count * 3);
+    const c = new THREE.Color(palette[p.role] ?? palette.body);
+    for (let i = 0; i < pos.count; i++) {
+      const y = pos.getY(i);
+      const shade = p.role === 'body' ? 0.84 + 0.16 * THREE.MathUtils.clamp(y / maxH, 0, 1) : 1.0;
+      cols[i * 3] = Math.min(1, c.r * shade);
+      cols[i * 3 + 1] = Math.min(1, c.g * shade);
+      cols[i * 3 + 2] = Math.min(1, c.b * shade);
+    }
+    g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+    return g;
+  });
+  const merged = mergeGeometries(colored, false);
+  colored.forEach((g) => g.dispose());
+  return merged;
+}
+
+/** Builds a smooth-normal inverted-hull outline geometry (zero cracks along hard edges). */
+function buildOutlineGeo(parts, thickness = 0.019) {
+  const src = parts.filter((p) => p.outline).map((p) => p.geo);
+  const merged = mergeGeometries(src, false);
+  const pos = merged.attributes.position;
+  const norm = merged.attributes.normal;
+  const acc = new Map();
+  for (let i = 0; i < pos.count; i++) {
+    const key = `${Math.round(pos.getX(i) * 1000)},${Math.round(pos.getY(i) * 1000)},${Math.round(pos.getZ(i) * 1000)}`;
+    let v = acc.get(key);
+    if (!v) { v = [0, 0, 0]; acc.set(key, v); }
+    v[0] += norm.getX(i);
+    v[1] += norm.getY(i);
+    v[2] += norm.getZ(i);
+  }
+  for (let i = 0; i < pos.count; i++) {
+    const key = `${Math.round(pos.getX(i) * 1000)},${Math.round(pos.getY(i) * 1000)},${Math.round(pos.getZ(i) * 1000)}`;
+    const v = acc.get(key);
+    const len = Math.hypot(v[0], v[1], v[2]) || 1;
+    pos.setXYZ(
+      i,
+      pos.getX(i) + (v[0] / len) * thickness,
+      pos.getY(i) + (v[1] / len) * thickness,
+      pos.getZ(i) + (v[2] / len) * thickness
+    );
+  }
+  pos.needsUpdate = true;
+  if (merged.attributes.normal) merged.deleteAttribute('normal');
+  return merged;
 }
 
 function getClassicAssets() {
   if (classicAssets) return classicAssets;
-  // Classic low-poly Staunton silhouettes (normalized roughly to target board heights, shared across all pieces!)
+
+  // Sculpted, unmistakable classic Staunton silhouettes (2 draw calls per piece: shaded body + smooth outline)
+  const ring = (r, tube, y, role = 'accent') =>
+    makeClassicPart(new THREE.TorusGeometry(r, tube, 4, 12), { rot: [Math.PI / 2, 0, 0], pos: [0, y, 0], role, outline: false });
+
+  // 1. Pawn (0.72) — compact, round spherical head, unmistakable vs Bishop
+  const pawnParts = [
+    makeClassicPart(lathe([[0, 0], [0.27, 0], [0.28, 0.055], [0.21, 0.12], [0.155, 0.19], [0.105, 0.40], [0.155, 0.44], [0.095, 0.47], [0, 0.47]], 12)),
+    ring(0.155, 0.020, 0.44),
+    makeClassicPart(new THREE.SphereGeometry(0.145, 10, 7), { pos: [0, 0.57, 0] }),
+  ];
+
+  // 2. Rook (0.95) — stout fortress tower with 6 crisp crenellation merlons
+  const rookParts = [
+    makeClassicPart(lathe([[0, 0], [0.31, 0], [0.32, 0.065], [0.24, 0.15], [0.195, 0.24], [0.175, 0.68], [0.265, 0.74], [0.265, 0.82], [0.185, 0.82], [0.185, 0.79], [0, 0.79]], 12)),
+    ring(0.20, 0.024, 0.68),
+    makeClassicPart(new THREE.CylinderGeometry(0.19, 0.19, 0.022, 12), { pos: [0, 0.80, 0], role: 'slit', outline: false }),
+  ];
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    rookParts.push(makeClassicPart(new THREE.BoxGeometry(0.12, 0.135, 0.09), {
+      pos: [Math.sin(a) * 0.215, 0.88, Math.cos(a) * 0.215],
+      rot: [0, a, 0],
+    }));
+  }
+
+  // 3. Knight (1.06) — bold sculpted horse profile angled ~58 deg so its silhouette reads clearly from front & back!
   const knightShape = new THREE.Shape();
-  knightShape.moveTo(-0.18, 0.0);
-  knightShape.lineTo(0.18, 0.0);
-  knightShape.lineTo(0.14, 0.24);
-  knightShape.quadraticCurveTo(0.22, 0.48, 0.08, 0.72);
-  knightShape.lineTo(0.12, 0.86); // ear
-  knightShape.lineTo(0.01, 0.78);
-  knightShape.quadraticCurveTo(-0.18, 0.74, -0.26, 0.56); // muzzle
-  knightShape.lineTo(-0.19, 0.46);
-  knightShape.quadraticCurveTo(-0.07, 0.50, -0.05, 0.36);
-  knightShape.lineTo(-0.15, 0.22);
-  knightShape.closePath();
-  const knightHead = new THREE.ExtrudeGeometry(knightShape, { depth: 0.18, bevelEnabled: true, bevelThickness: 0.03, bevelSize: 0.025, bevelSegments: 1, curveSegments: 6 });
-  knightHead.translate(0, 0, -0.09);
-  knightHead.rotateY(Math.PI / 2); // muzzle faces +Z
+  knightShape.moveTo(-0.15, 0.0);
+  knightShape.lineTo(0.17, 0.0);
+  knightShape.lineTo(0.21, 0.18);
+  knightShape.quadraticCurveTo(0.29, 0.44, 0.13, 0.70); // arched neck
+  knightShape.lineTo(0.14, 0.86); // back ear
+  knightShape.lineTo(0.06, 0.78);
+  knightShape.lineTo(0.03, 0.86); // front ear
+  knightShape.lineTo(-0.02, 0.77); // forehead
+  knightShape.lineTo(-0.14, 0.70); // brow
+  knightShape.lineTo(-0.29, 0.50); // muzzle tip
+  knightShape.lineTo(-0.26, 0.41); // nose
+  knightShape.lineTo(-0.18, 0.40); // chin
+  knightShape.lineTo(-0.09, 0.49); // jaw notch
+  knightShape.lineTo(-0.06, 0.41);
+  knightShape.quadraticCurveTo(-0.18, 0.24, -0.15, 0.0); // chest
+  const knightGeo = new THREE.ExtrudeGeometry(knightShape, {
+    depth: 0.18, bevelEnabled: true, bevelThickness: 0.032, bevelSize: 0.022, bevelSegments: 1, curveSegments: 5,
+  });
+  knightGeo.translate(0, 0, -0.09);
+
+  const maneShape = new THREE.Shape();
+  maneShape.moveTo(0.15, 0.08);
+  maneShape.lineTo(0.21, 0.14);
+  maneShape.quadraticCurveTo(0.32, 0.43, 0.16, 0.70);
+  maneShape.lineTo(0.11, 0.68);
+  maneShape.quadraticCurveTo(0.23, 0.42, 0.15, 0.08);
+  const maneGeo = new THREE.ExtrudeGeometry(maneShape, { depth: 0.065, bevelEnabled: true, bevelThickness: 0.012, bevelSize: 0.008, bevelSegments: 1, curveSegments: 4 });
+  maneGeo.translate(0, 0, -0.0325);
+
+  const kYaw = 0.56; // ~85% side profile + ~52% forward toward opponent for both White and Black
+  const rotY = (x, y, z, a) => [x * Math.cos(a) + z * Math.sin(a), y, -x * Math.sin(a) + z * Math.cos(a)];
+  const knightParts = [
+    makeClassicPart(lathe([[0, 0], [0.31, 0], [0.32, 0.065], [0.24, 0.15], [0.195, 0.22], [0, 0.22]], 12)),
+    ring(0.20, 0.022, 0.21),
+    makeClassicPart(knightGeo, { rot: [0, kYaw, 0], pos: [0, 0.19, 0] }),
+    makeClassicPart(maneGeo, { rot: [0, kYaw, 0], pos: [0, 0.19, 0], role: 'accent' }),
+    makeClassicPart(new THREE.SphereGeometry(0.028, 6, 5), { pos: rotY(-0.10, 0.84, 0.12, kYaw), role: 'slit', outline: false }),
+    makeClassicPart(new THREE.SphereGeometry(0.028, 6, 5), { pos: rotY(-0.10, 0.84, -0.12, kYaw), role: 'slit', outline: false }),
+    makeClassicPart(new THREE.BoxGeometry(0.038, 0.12, 0.245), { pos: rotY(-0.21, 0.69, 0, kYaw), rot: [0, kYaw, 0.58], role: 'accent', outline: false }),
+  ];
+
+  // 4. Bishop (1.22) — tall, slender, pointed mitre with contrasting diagonal slash & finial orb
+  const bishopParts = [
+    makeClassicPart(lathe([
+      [0, 0], [0.30, 0], [0.31, 0.065], [0.22, 0.15], [0.15, 0.26],
+      [0.105, 0.66], [0.195, 0.72], [0.11, 0.77],
+      [0.175, 0.89], [0.155, 1.00], [0.095, 1.09], [0.035, 1.14], [0, 1.15],
+    ], 12)),
+    ring(0.195, 0.024, 0.72),
+    // Bold diagonal mitre sash/slit wrapping cleanly outside the mitre, visible from every angle
+    makeClassicPart(new THREE.TorusGeometry(0.158, 0.024, 5, 14), { pos: [0.015, 0.94, 0], rot: [Math.PI / 2, 0, -0.58], scale: [1.08, 1.0, 0.96], role: 'slit', outline: false }),
+    makeClassicPart(new THREE.SphereGeometry(0.052, 8, 6), { pos: [0, 1.18, 0], role: 'accent' }),
+  ];
+
+  // 5. Queen (1.38) — tall, flared coronet ringed with 8 royal pearls + central orb
+  const queenParts = [
+    makeClassicPart(lathe([
+      [0, 0], [0.33, 0], [0.34, 0.075], [0.25, 0.17], [0.17, 0.29],
+      [0.12, 0.80], [0.215, 0.86], [0.135, 0.93],
+      [0.25, 1.16], [0.19, 1.18], [0.12, 1.24], [0, 1.28],
+    ], 14)),
+    ring(0.215, 0.024, 0.86),
+    ring(0.242, 0.020, 1.15),
+    makeClassicPart(new THREE.SphereGeometry(0.052, 8, 6), { pos: [0, 1.32, 0], role: 'accent' }),
+  ];
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    const rx = Math.cos(a) * 0.228;
+    const rz = Math.sin(a) * 0.228;
+    queenParts.push(makeClassicPart(new THREE.ConeGeometry(0.044, 0.10, 5), { pos: [rx, 1.21, rz] }));
+    queenParts.push(makeClassicPart(new THREE.SphereGeometry(0.040, 6, 5), { pos: [rx, 1.265, rz], role: 'accent' }));
+  }
+
+  // 6. King (1.58) — tallest, broad imperial crown, bold unmistakable cross
+  const kingParts = [
+    makeClassicPart(lathe([
+      [0, 0], [0.35, 0], [0.36, 0.08], [0.26, 0.18], [0.185, 0.31],
+      [0.135, 0.90], [0.23, 0.97], [0.15, 1.04],
+      [0.235, 1.25], [0.145, 1.31], [0.06, 1.34], [0, 1.35],
+    ], 14)),
+    ring(0.23, 0.026, 0.97),
+    ring(0.228, 0.022, 1.23),
+    ring(0.075, 0.022, 1.33),
+    makeClassicPart(new THREE.BoxGeometry(0.09, 0.29, 0.082), { pos: [0, 1.46, 0] }),
+    makeClassicPart(new THREE.BoxGeometry(0.25, 0.086, 0.082), { pos: [0, 1.50, 0] }),
+  ];
+
+  const defs = {
+    p: { parts: pawnParts, maxH: 0.72 },
+    r: { parts: rookParts, maxH: 0.95 },
+    n: { parts: knightParts, maxH: 1.06 },
+    b: { parts: bishopParts, maxH: 1.23 },
+    q: { parts: queenParts, maxH: 1.38 },
+    k: { parts: kingParts, maxH: 1.60 },
+  };
+  const palW = { body: 0xfaf2df, accent: 0x9c6e2c, slit: 0x24140a };
+  const palB = { body: 0x3d2415, accent: 0xe2be72, slit: 0xf2d694 };
+
+  const geoms = {};
+  for (const [type, { parts, maxH }] of Object.entries(defs)) {
+    geoms[`w_${type}`] = mergeTintedParts(parts, palW, maxH);
+    geoms[`b_${type}`] = mergeTintedParts(parts, palB, maxH);
+    geoms[`o_${type}`] = buildOutlineGeo(parts, 0.019);
+    parts.forEach((p) => p.geo.dispose());
+  }
 
   classicAssets = {
-    geoms: {
-      p: lathe([[0, 0], [0.28, 0], [0.29, 0.06], [0.21, 0.14], [0.15, 0.22], [0.11, 0.44], [0.16, 0.49], [0.1, 0.54], [0.16, 0.64], [0.14, 0.74], [0, 0.78]]),
-      r: lathe([[0, 0], [0.32, 0], [0.33, 0.07], [0.24, 0.16], [0.19, 0.26], [0.17, 0.68], [0.26, 0.76], [0.26, 0.94], [0.19, 0.94], [0.19, 0.84], [0, 0.84]]),
-      b: lathe([[0, 0], [0.31, 0], [0.32, 0.07], [0.23, 0.16], [0.16, 0.28], [0.12, 0.64], [0.19, 0.70], [0.12, 0.76], [0.19, 0.92], [0.12, 1.08], [0.05, 1.14], [0, 1.17]]),
-      q: lathe([[0, 0], [0.34, 0], [0.35, 0.08], [0.26, 0.18], [0.18, 0.30], [0.13, 0.78], [0.22, 0.84], [0.14, 0.92], [0.24, 1.14], [0.17, 1.18], [0.09, 1.24], [0, 1.32]]),
-      k: lathe([[0, 0], [0.35, 0], [0.36, 0.08], [0.27, 0.18], [0.19, 0.32], [0.14, 0.88], [0.23, 0.95], [0.15, 1.03], [0.22, 1.26], [0.12, 1.32], [0.04, 1.36], [0, 1.38]]),
-      kCrossV: new THREE.BoxGeometry(0.06, 0.24, 0.06),
-      kCrossH: new THREE.BoxGeometry(0.18, 0.06, 0.06),
-      nBase: lathe([[0, 0], [0.31, 0], [0.32, 0.07], [0.23, 0.16], [0.19, 0.24], [0, 0.24]]),
-      nHead: knightHead,
-    },
+    geoms,
     mats: {
-      w: new THREE.MeshLambertMaterial({ color: 0xe6d8bc, emissive: 0x000000 }),
-      b: new THREE.MeshLambertMaterial({ color: 0x4f321e, emissive: 0x100904 }),
+      w: new THREE.MeshPhongMaterial({ color: 0xffffff, vertexColors: true, shininess: 36, specular: 0x554736, emissive: 0x0a0805 }),
+      b: new THREE.MeshPhongMaterial({ color: 0xffffff, vertexColors: true, shininess: 46, specular: 0x8f714a, emissive: 0x0e0804 }),
+      ow: new THREE.MeshBasicMaterial({ color: 0x1b1008, side: THREE.BackSide }),
+      ob: new THREE.MeshBasicMaterial({ color: 0xcfa962, side: THREE.BackSide }),
     },
   };
   return classicAssets;
@@ -1254,27 +1433,12 @@ function getClassicAssets() {
 
 function buildClassicStauntonRig(color, type) {
   const { geoms, mats } = getClassicAssets();
-  const mat = mats[color];
   const body = new THREE.Group();
-  if (type === 'n') {
-    const base = new THREE.Mesh(geoms.nBase, mat);
-    const head = new THREE.Mesh(geoms.nHead, mat);
-    head.position.y = 0.2;
-    base.castShadow = head.castShadow = true;
-    body.add(base, head);
-  } else {
-    const m = new THREE.Mesh(geoms[type], mat);
-    m.castShadow = true;
-    body.add(m);
-    if (type === 'k') {
-      const cv = new THREE.Mesh(geoms.kCrossV, mat);
-      cv.position.y = 1.48;
-      const ch = new THREE.Mesh(geoms.kCrossH, mat);
-      ch.position.y = 1.52;
-      cv.castShadow = ch.castShadow = true;
-      body.add(cv, ch);
-    }
-  }
+  const mesh = new THREE.Mesh(geoms[`${color}_${type}`], mats[color]);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  const outline = new THREE.Mesh(geoms[`o_${type}`], mats[`o${color}`]);
+  body.add(mesh, outline);
   return { body, isClassic: true };
 }
 

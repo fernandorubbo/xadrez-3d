@@ -188,7 +188,12 @@ export class ChessScene {
     this._applyRenderScale();
   }
 
+  _isBoardOnlyView() {
+    return Boolean(this.theme?.isClassic || !this.showEnvironment);
+  }
+
   setEnvironmentVisible(visible) {
+    const prevBoardOnly = this._isBoardOnlyView();
     this.showEnvironment = Boolean(visible);
     this.env?.setEnvironmentVisible(this.showEnvironment);
     if (this.env?.root && this.resolvedQuality === 'low') {
@@ -202,6 +207,9 @@ export class ChessScene {
         ? new THREE.FogExp2(envCfg.fogColor, envCfg.fogDensity)
         : null;
       this.scene.background = new THREE.Color(envCfg.background);
+      if (prevBoardOnly !== this._isBoardOnlyView() && !this._isBusy) {
+        this.setOrientation(this.playerColor, this.resolvedQuality !== 'low');
+      }
     }
   }
 
@@ -381,6 +389,7 @@ export class ChessScene {
 
   setTheme(theme, boardArray) {
     const prevThemeId = this.theme?.id;
+    const prevBoardOnly = this.theme ? this._isBoardOnlyView() : null;
     const changingTheme = Boolean(prevThemeId && prevThemeId !== theme.id);
     setActivePieceTheme(theme.id);
 
@@ -422,6 +431,9 @@ export class ChessScene {
     this.env = createEnvironment(theme, { showEnvironment: this.showEnvironment });
     this.scene.add(this.env.root);
     this.setQuality(this.qualityMode);
+    if (prevBoardOnly !== null && prevBoardOnly !== this._isBoardOnlyView() && !this._isBusy) {
+      this.setOrientation(this.playerColor, false);
+    }
 
     this.syncBoard(boardArray);
     this.refreshHighlights();
@@ -514,10 +526,16 @@ export class ChessScene {
 
   setOrientation(playerColor, animate = true) {
     this.playerColor = playerColor;
-    const targetPos = playerColor === 'w'
-      ? new THREE.Vector3(0, 5.15, 12.3)
-      : new THREE.Vector3(0, 5.15, -12.3);
-    const targetLook = new THREE.Vector3(0, 1.1, 0);
+    const sign = playerColor === 'w' ? 1 : -1;
+    // When the board is alone (Classic or "Só o tabuleiro"), center and fill the viewport cleanly
+    // at a steeper angle so ranks and pieces separate better; otherwise frame lower to showcase the panorama.
+    const boardOnly = this._isBoardOnlyView();
+    const targetPos = boardOnly
+      ? new THREE.Vector3(0, 9.6, 10.2 * sign)
+      : new THREE.Vector3(0, 5.15, 12.3 * sign);
+    const targetLook = boardOnly
+      ? new THREE.Vector3(0, 0.0, 0.22 * sign)
+      : new THREE.Vector3(0, 1.1, 0);
     if (!animate) {
       this.camera.position.copy(targetPos);
       this.controls.target.copy(targetLook);
