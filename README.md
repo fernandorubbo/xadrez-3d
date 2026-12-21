@@ -38,10 +38,11 @@ Não precisa instalar Git, Node.js nem Python no computador do seu pai — só W
 - **2.5D Ultraleve (opcional):** em **Configurações → Estilo das peças**, você pode alternar para recortes frente e verso em WebP (~740–776 KB por tema inteiro) caso o computador seja muito antigo e sem GPU.
 - O jogo também detecta automaticamente renderizadores por software (sem GPU dedicada) e ativa o modo **Leve** (escala 1x, sombras dinâmicas substituídas por discos de contato sob as peças, luzes pontuais extras desativadas). Também pode ser alternado manualmente em **Configurações → Qualidade gráfica**.
 
-## Temas incluídos (v2)
+## Temas incluídos (v2.2)
 
 - **Harry Potter — Xadrez de Bruxo** (*Ordem de Hogwarts* vs. *Legião das Trevas*): Dumbledore, Hermione, Harry, Rony no Bicuço, Torre do Grifo *(ou Rúbeo Hagrid, alternável por tema em Configurações)* e Armadura de Hogwarts vs. Voldemort, Bellatrix, Lúcio Malfoy, Testrálio, Torre de Azkaban e Dementador, em salão gótico 360° com vitrais, estandartes, braseiros e trilha de celesta/cordas.
 - **Os Anéis de Poder — Segunda Era** (*Povos Livres* vs. *Forças de Sauron*): Alto-Rei Gil-galad, Galadriel, Celebrimbor, Elendil · Guarda do Mar, Torre-Farol de Númenor e Guarda-Escudo vs. Sauron, A Sacerdotisa das Cinzas, Adar, Cavaleiro de Warg, Barad-dûr e Guerreiro Uruk, em altar panorâmico 360° entre Eregion e Mordor com anel rúnico iluminado e trilha de trompas/coral.
+- **O Senhor dos Anéis — A Sociedade do Anel** (*Sociedade do Anel* vs. *Sombras de Mordor*): Gandalf, o Branco, Arwen Undómiel, Aragorn, Frodo no Asfaloth, Minas Tirith *(ou Barbárvore)* e Guarda de Gondor *(ou Samwise com frigideira)* vs. Rei-Bruxo de Angmar, Balrog de Moria, Boca de Sauron, Nazgûl a Cavalo, Torre de Orthanc e Orc de Mordor *(ou Sméagol/Gollum)*, em altar panorâmico 360° entre Minas Tirith/Pelennor e Orthanc sob tempestade, com trilha de flauta pastoral, trompa e coral.
 
 > **Nota:** As imagens conceituais, os panoramas 360° e os modelos 3D `.glb` foram gerados com auxílio de IA.
 

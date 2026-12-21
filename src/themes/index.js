@@ -1,7 +1,8 @@
 import { harryPotterTheme } from './harryPotter.js';
 import { aneisDoPoderTheme } from './aneisDoPoder.js';
+import { senhorDosAneisTheme } from './senhorDosAneis.js';
 
-export const THEMES = [harryPotterTheme, aneisDoPoderTheme];
+export const THEMES = [harryPotterTheme, aneisDoPoderTheme, senhorDosAneisTheme];
 
 export const DEFAULT_THEME_ID = harryPotterTheme.id;
 

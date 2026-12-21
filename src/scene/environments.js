@@ -487,6 +487,149 @@ function buildSplitHorizon(group) {
   };
 }
 
+function buildPelennorHorizon(group) {
+  // 1. Seamless 360-degree panorama: u=0/1 (+Z, behind White) = Minas Tirith / Pelennor; u=0.5 (-Z, behind Black) = Orthanc / storm
+  addPanoramicCylinder(group, './themes/senhor-dos-aneis/backdrop-pano.jpg', {
+    radius: 36, height: 28, y: 3.8, repeatX: 1, mirror: false, rotY: 0, tint: 0xf4f2ec, fallbackColor: 0x1a202c,
+  });
+
+  const skyCap = new THREE.Mesh(
+    new THREE.SphereGeometry(39, 24, 10, 0, Math.PI * 2, 0, Math.PI * 0.42),
+    new THREE.MeshBasicMaterial({ color: 0x1c2333, side: THREE.BackSide, fog: false })
+  );
+  skyCap.position.y = 7.5;
+  group.add(skyCap);
+
+  const marbleMaps = getStoneMaps('pearl-marble', 71);
+  const basaltMaps = getStoneMaps('basalt', 83);
+
+  // 2. Elevated Gondor stone circular terrace with silver (South) and stormy ember (North) arcs
+  const altar = new THREE.Mesh(
+    new THREE.CylinderGeometry(7.9, 8.35, 0.65, 56),
+    new THREE.MeshStandardMaterial({ color: 0x3a3f4a, bumpMap: basaltMaps.bumpMap, bumpScale: 0.02, roughness: 0.58 })
+  );
+  altar.position.y = -0.82; altar.receiveShadow = true; group.add(altar);
+
+  const silverArc = new THREE.Mesh(
+    new THREE.TorusGeometry(7.92, 0.085, 8, 44, Math.PI),
+    new THREE.MeshStandardMaterial({ color: 0xe6edf5, metalness: 0.85, roughness: 0.22, emissive: 0x4b6382, emissiveIntensity: 0.45 })
+  );
+  silverArc.rotation.x = Math.PI / 2; silverArc.position.y = -0.48; group.add(silverArc);
+
+  const stormArc = new THREE.Mesh(
+    new THREE.TorusGeometry(7.92, 0.085, 8, 44, Math.PI),
+    new THREE.MeshStandardMaterial({ color: 0x262930, metalness: 0.76, roughness: 0.34, emissive: 0xff6a24, emissiveIntensity: 0.85 })
+  );
+  stormArc.rotation.x = Math.PI / 2; stormArc.rotation.z = Math.PI; stormArc.position.y = -0.48; group.add(stormArc);
+
+  const lowerBand = new THREE.Mesh(
+    new THREE.TorusGeometry(8.16, 0.045, 8, 64),
+    new THREE.MeshStandardMaterial({ color: 0xd9c07e, metalness: 0.82, roughness: 0.26 })
+  );
+  lowerBand.rotation.x = Math.PI / 2; lowerBand.position.y = -0.78; group.add(lowerBand);
+
+  // 3. Baked Pelennor / Isengard ground plane
+  const floor = new THREE.Mesh(
+    new THREE.CircleGeometry(39, 56),
+    new THREE.MeshBasicMaterial({ map: getChamberFloorTexture('senhor-dos-aneis') })
+  );
+  floor.rotation.x = -Math.PI / 2; floor.position.y = -1.16; group.add(floor);
+
+  // 4. Flanking Gondor white-marble pillars (South/+Z) & sharp obsidian Orthanc monoliths (North/-Z)
+  const gondorMat = new THREE.MeshStandardMaterial({ color: 0xf4f2ec, map: marbleMaps.map, roughness: 0.32, metalness: 0.08 });
+  const silverMat = new THREE.MeshStandardMaterial({ color: 0xdce4ee, metalness: 0.86, roughness: 0.22 });
+  const obsidianMat = new THREE.MeshStandardMaterial({ color: 0x1e2028, bumpMap: basaltMaps.bumpMap, bumpScale: 0.03, roughness: 0.42, metalness: 0.48 });
+  const ironMat = new THREE.MeshStandardMaterial({ color: 0x252830, metalness: 0.8, roughness: 0.38 });
+  const warmGlow = getGlowTexture('rgba(255,244,204,1)', 'rgba(182,216,255,0.42)');
+  const fireGlow = getGlowTexture('rgba(255,176,92,1)', 'rgba(255,68,18,0.48)');
+  const braziers = [];
+
+  for (const a of [Math.PI * 0.09, Math.PI * 0.22, Math.PI * 0.78, Math.PI * 0.91]) {
+    const r = 16.0;
+    const col = new THREE.Group();
+    col.position.set(Math.cos(a) * r, -1.12, Math.sin(a) * r);
+    const base = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.7, 1.3), gondorMat);
+    base.position.y = 0.35; col.add(base);
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.5, 10.6, 8), gondorMat);
+    shaft.position.y = 5.95; col.add(shaft);
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.74, 0.44, 0.65, 8), silverMat);
+    cap.position.y = 11.45; col.add(cap);
+    group.add(col);
+  }
+  for (const a of [-Math.PI * 0.09, -Math.PI * 0.21, -Math.PI * 0.79, -Math.PI * 0.91]) {
+    const r = 16.4;
+    const ob = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.78, 12.2, 4), obsidianMat);
+    ob.position.set(Math.cos(a) * r, 4.9, Math.sin(a) * r);
+    ob.rotation.y = Math.PI / 4;
+    group.add(ob);
+  }
+
+  for (const [bx, bz, idx] of [[-9.2, 5.8, 0], [-4.4, 9.6, 1], [4.4, 9.6, 2], [9.2, 5.8, 3]]) {
+    const br = makeBrazier(1.3, gondorMat, silverMat, 0xffe49c, warmGlow, idx * 1.1);
+    br.group.position.set(bx, -1.1, bz); group.add(br.group); braziers.push(br);
+  }
+  for (const [bx, bz, idx] of [[-9.2, -5.8, 4], [-4.4, -9.6, 5], [4.4, -9.6, 6], [9.2, -5.8, 7]]) {
+    const br = makeBrazier(1.35, obsidianMat, ironMat, 0xff6b1e, fireGlow, idx * 1.3);
+    br.group.position.set(bx, -1.1, bz); group.add(br.group); braziers.push(br);
+  }
+
+  const sunLight = new THREE.PointLight(0xffe9b8, 34, 30, 1.3);
+  sunLight.position.set(0, 6.8, 12); group.add(sunLight);
+  const stormLight = new THREE.PointLight(0xff6b2b, 28, 30, 1.3);
+  stormLight.position.set(0, 5.8, -12); group.add(stormLight);
+
+  // 5. Drifting white-tree petals/pollen (South) & Isengard forge embers (North)
+  const petalCount = 70;
+  const petalPos = new Float32Array(petalCount * 3);
+  for (let i = 0; i < petalCount; i++) {
+    petalPos[i * 3] = (Math.random() - 0.5) * 26;
+    petalPos[i * 3 + 1] = 0.5 + Math.random() * 10;
+    petalPos[i * 3 + 2] = 2 + Math.random() * 15;
+  }
+  const petalGeo = new THREE.BufferGeometry();
+  petalGeo.setAttribute('position', new THREE.BufferAttribute(petalPos, 3));
+  group.add(new THREE.Points(petalGeo, new THREE.PointsMaterial({ color: 0xfff4d6, size: 0.13, transparent: true, opacity: 0.85, depthWrite: false })));
+
+  const emberCount = 85;
+  const emberPos = new Float32Array(emberCount * 3);
+  for (let i = 0; i < emberCount; i++) {
+    emberPos[i * 3] = (Math.random() - 0.5) * 24;
+    emberPos[i * 3 + 1] = Math.random() * 10;
+    emberPos[i * 3 + 2] = -18 + Math.random() * 16;
+  }
+  const emberGeo = new THREE.BufferGeometry();
+  emberGeo.setAttribute('position', new THREE.BufferAttribute(emberPos, 3));
+  group.add(new THREE.Points(emberGeo, new THREE.PointsMaterial({ color: 0xff7c2e, size: 0.11, transparent: true, opacity: 0.82, depthWrite: false, blending: THREE.AdditiveBlending })));
+
+  return (time, dt, { advantage = 0, inCheck = false } = {}) => {
+    const bias = Math.max(-1, Math.min(1, advantage / 9));
+    sunLight.intensity = 34 + bias * 12;
+    stormLight.intensity = (28 - bias * 12) * (inCheck ? 1.45 : 1.0) + Math.sin(time * 4.2) * 2.2;
+    stormArc.material.emissiveIntensity = 0.78 + Math.sin(time * 2.9) * 0.22 + (inCheck ? 0.55 : 0);
+
+    for (const b of braziers) {
+      const flick = 0.88 + Math.sin(time * 6.5 + b.phase) * 0.1;
+      b.flame.scale.set(1, flick, 1);
+      b.sprite.scale.set(1.35 * b.scale * flick, 1.55 * b.scale * flick, 1);
+    }
+    const pp = petalGeo.attributes.position.array;
+    for (let i = 0; i < petalCount; i++) {
+      pp[i * 3 + 1] -= dt * 0.26;
+      pp[i * 3] += Math.sin(time * 0.9 + i) * dt * 0.25;
+      if (pp[i * 3 + 1] < 0) pp[i * 3 + 1] = 10 + Math.random() * 2;
+    }
+    petalGeo.attributes.position.needsUpdate = true;
+
+    const ep = emberGeo.attributes.position.array;
+    for (let i = 0; i < emberCount; i++) {
+      ep[i * 3 + 1] += dt * (0.48 + (i % 4) * 0.12);
+      ep[i * 3] += Math.cos(time * 1.3 + i) * dt * 0.18;
+      if (ep[i * 3 + 1] > 11.5) ep[i * 3 + 1] = -0.2;
+    }
+    emberGeo.attributes.position.needsUpdate = true;
+  };
+}
+
 export function createEnvironment(theme) {
   const root = new THREE.Group();
   root.name = `env-${theme.id}`;
@@ -495,9 +638,12 @@ export function createEnvironment(theme) {
   root.add(boardGroup);
 
   const worldGroup = new THREE.Group();
-  const updateWorld = theme.environment.type === 'split-horizon'
+  const envType = theme.environment.type;
+  const updateWorld = envType === 'split-horizon'
     ? buildSplitHorizon(worldGroup)
-    : buildGothicChamber(worldGroup);
+    : envType === 'pelennor-horizon'
+      ? buildPelennorHorizon(worldGroup)
+      : buildGothicChamber(worldGroup);
   root.add(worldGroup);
 
   return {

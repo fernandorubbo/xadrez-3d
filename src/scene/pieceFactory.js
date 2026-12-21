@@ -1205,7 +1205,8 @@ export function createPieceMesh(theme, color, type, id, pieceStyle = '3d') {
     // Attach exact weaponTip / weaponBase / offhandTip anchor Object3Ds directly onto the bone
     // and apply any subtle relaxed idle rest pose (so wide-arm v2 poses never bump neighbors!)
     const boneMap = Object.keys(bones).length ? bones : null;
-    const specKey = spec?.anchorKey || `${theme.id === 'harry-potter' ? 'hp' : 'rop'}:${color}:${type}`;
+    const prefix = theme.id === 'harry-potter' ? 'hp' : theme.id === 'senhor-dos-aneis' ? 'lotr' : 'rop';
+    const specKey = spec?.anchorKey || `${prefix}:${color}:${type}`;
     const anchorCfg = WEAPON_ANCHORS[specKey]
       || (boneMap?.mount ? WEAPON_ANCHORS.default_mounted : (boneMap?.armR ? WEAPON_ANCHORS.default_humanoid : WEAPON_ANCHORS.default_tower));
     let anchors = null;

@@ -179,7 +179,7 @@ export function getChamberFloorTexture(themeId = 'harry-potter') {
   const ctx = c.getContext('2d');
   const cx = size / 2;
   const cy = size / 2;
-  const rand = seededRandom(themeId === 'harry-potter' ? 303 : 404);
+  const rand = seededRandom(themeId === 'harry-potter' ? 303 : themeId === 'senhor-dos-aneis' ? 505 : 404);
 
   if (themeId === 'harry-potter') {
     ctx.fillStyle = '#1b1d24';
@@ -242,6 +242,36 @@ export function getChamberFloorTexture(themeId = 'harry-potter') {
       ctx.fillStyle = tg;
       ctx.fillRect(px - 68, py - 68, 136, 136);
     }
+  } else if (themeId === 'senhor-dos-aneis') {
+    // Pelennor golden-meadow & Gondor stone (+Y = South/White) vs stormy Isengard slate (-Y = North/Black)
+    const grad = ctx.createLinearGradient(0, 0, 0, size);
+    grad.addColorStop(0.0, '#1e1c24');
+    grad.addColorStop(0.32, '#222630');
+    grad.addColorStop(0.68, '#283238');
+    grad.addColorStop(1.0, '#3a3b2c');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+
+    for (let r = 68; r < 260; r += 22) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(218, 228, 240, 0.06)';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+    }
+    const og = ctx.createRadialGradient(cx, 54, 10, cx, 74, 200);
+    og.addColorStop(0, 'rgba(255, 118, 42, 0.30)');
+    og.addColorStop(0.55, 'rgba(92, 112, 178, 0.14)');
+    og.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = og;
+    ctx.fillRect(0, 0, size, size);
+
+    const gg = ctx.createRadialGradient(cx, size - 54, 10, cx, size - 74, 210);
+    gg.addColorStop(0, 'rgba(235, 226, 182, 0.36)');
+    gg.addColorStop(0.55, 'rgba(176, 206, 232, 0.12)');
+    gg.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = gg;
+    ctx.fillRect(0, 0, size, size);
   } else {
     // RoP: split golden-sunlit water (+Y = South/White) vs dark obsidian lava-lit water (-Y = North/Black)
     const grad = ctx.createLinearGradient(0, 0, 0, size);

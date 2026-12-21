@@ -16,6 +16,7 @@ const FRONT_WEAPON_ARCHETYPES = new Set(['rop_b_king']);
 const WAND_CASTERS = new Set([
   'hp_w_king', 'hp_w_queen', 'hp_w_bishop',
   'hp_b_king', 'hp_b_queen', 'hp_b_bishop',
+  'lotr_w_king',
 ]);
 
 function applyBonePose(piece, fromPose, toPose, t) {
@@ -601,7 +602,7 @@ export class ChessScene {
       const isFloating = pieceSpec.moveStyle === 'bishop_float' || move.piece === 'q';
       const isDementor = pieceSpec.archetype === 'hp_b_pawn';
       const wispColor = isDementor ? 0x6ba89e : attFac.vfxColor;
-      const dustColor = this.theme.id === 'aneis-do-poder' && move.color === 'b' ? 0x5c534c : 0xd8cfbe;
+      const dustColor = this.theme.id !== 'harry-potter' && move.color === 'b' ? 0x5c534c : 0xd8cfbe;
       const steps = Math.max(2, Math.round(segDist * (move.piece === 'p' ? 2.4 : 1.6)));
       let lastFxBucket = -1;
 
@@ -705,14 +706,26 @@ export class ChessScene {
       const attH = { k: 1.86, q: 1.66, b: 1.44, n: 1.38, r: 1.26, p: 0.96 }[move.piece] || 1.0;
       const vicH = { k: 1.86, q: 1.66, b: 1.44, n: 1.38, r: 1.26, p: 0.96 }[victim.userData.type] || 1.0;
 
-      // Per-character spell colors (Harry scarlet-gold, Voldemort emerald, Hermione warm amber-gold, etc.)
+      // Per-character spell/weapon colors (Harry scarlet-gold, Voldemort emerald, Gandalf pure white-gold, Sting sky-blue, etc.)
       const fxMain = arch === 'hp_w_bishop' ? 0xff5a36
         : arch === 'hp_b_king' ? 0x2ee59d
         : isHagrid ? 0xff9ad5
+        : arch === 'lotr_w_king' ? 0xfff3c4
+        : arch === 'lotr_w_queen' ? 0x9fe0ff
+        : arch === 'lotr_w_knight' ? 0x5ec8ff
+        : arch === 'lotr_b_queen' ? 0xff5510
+        : arch === 'lotr_b_knight' ? 0x3be8b0
+        : arch === 'lotr_b_rook' ? 0x7b8cff
         : attFac.vfxColor;
       const fxSec = arch === 'hp_w_bishop' ? 0xffe89e
         : arch === 'hp_b_king' ? 0xd2ffec
         : isHagrid ? 0xffe6a8
+        : arch === 'lotr_w_king' ? 0xffffff
+        : arch === 'lotr_w_queen' ? 0xffffff
+        : arch === 'lotr_w_knight' ? 0xdcf6ff
+        : arch === 'lotr_b_queen' ? 0xffd266
+        : arch === 'lotr_b_knight' ? 0xc6ffec
+        : arch === 'lotr_b_rook' ? 0xe0e6ff
         : attFac.vfxSecondary;
       const victimChest = new THREE.Vector3(victimPos.x, vicH * 0.56, victimPos.z);
       const tipFallback = () => new THREE.Vector3(attacker.position.x, isTower ? attH * 0.98 : attH * 0.72, attacker.position.z);
@@ -950,17 +963,17 @@ export class ChessScene {
             strikePose = { spine: [10, 16, 0],  chest: [14, 30, 0],   head: [-10, -36, 0], armR: [40, 56, 20], armL: [12, 16, 10] };
             holdPose   = { spine: [4, 6, 0],    chest: [6, 14, 0],    head: [-4, -14, 0], armR: [20, 28, 12], armL: [4, 6, 8] };
           } else {
-            // Free-hand sword / cleaver (Galadriel, Adar, Uruk)
-            windPose   = { spine: [-6, -14, 0], chest: [-12, -26, 0], head: [10, 34, 0], armR: [-46, -20, -28], armL: [-10, 16, -8] };
-            strikePose = { spine: [10, 16, 0],  chest: [14, 32, 0],   head: [-10, -36, 0], armR: [38, 56, 18], armL: [-14, -14, -10] };
-            holdPose   = { spine: [4, 6, 0],    chest: [6, 14, 0],    head: [-4, -14, 0], armR: [18, 32, 12], armL: [-6, -6, -8] };
+            // Free-hand sword / cleaver / frying pan (mirrors cleanly via sgn for left-hand weapons like Sam!)
+            windPose   = { spine: [-6, -14 * sgn, 0], chest: [-12, -26 * sgn, 0], head: [10, 34 * sgn, 0], [wArm]: [-46, -20 * sgn, -28 * sgn], [oArm]: [-10, 16 * sgn, -8 * sgn] };
+            strikePose = { spine: [10, 16 * sgn, 0],  chest: [14, 32 * sgn, 0],   head: [-10, -36 * sgn, 0], [wArm]: [38, 56 * sgn, 18 * sgn], [oArm]: [-14, -14 * sgn, -10 * sgn] };
+            holdPose   = { spine: [4, 6 * sgn, 0],    chest: [6, 14 * sgn, 0],    head: [-4, -14 * sgn, 0], [wArm]: [18, 32 * sgn, 12 * sgn], [oArm]: [-6, -6 * sgn, -8 * sgn] };
           }
 
           const isArcaneCharge = isRanged || isAzkaban || isRonKnight || ['starlight_spin', 'mace_slam'].includes(style);
           const windDur = (isRanged || style === 'mace_slam' ? 0.56 : 0.48) * am;
 
           this.sound?.playCharge(style, move.color, windDur);
-          if (anchors?.weaponTip && (isRonKnight || isTower || isAzkaban || style === 'lava_fissure' || style === 'starlight_spin')) {
+          if (anchors?.weaponTip && (isRonKnight || isTower || isAzkaban || ['lotr_w_knight', 'lotr_b_knight', 'lotr_b_queen', 'lotr_b_king'].includes(arch) || style === 'lava_fissure' || style === 'starlight_spin')) {
             this.effects.spawnWandTipGlow(anchors.weaponTip, fxMain, fxSec, { duration: (windDur + 0.55 * am), radius: isTower ? 0.18 : 0.12 });
           }
           if (!isTower && !isFrontWeapon && anchors?.weaponTip && anchors?.weaponBase) {

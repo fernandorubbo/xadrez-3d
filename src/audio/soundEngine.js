@@ -70,9 +70,9 @@ export class SoundEngine {
 
   _buildReverbIR() {
     if (!this.ctx || !this.reverb) return;
-    const isEpic = this.profile === 'epic-forge';
-    const dur = isEpic ? 2.9 : 2.2;
-    const decay = isEpic ? 2.4 : 2.8;
+    const isEpic = this.profile === 'epic-forge' || this.profile === 'fellowship';
+    const dur = this.profile === 'epic-forge' ? 2.9 : this.profile === 'fellowship' ? 2.7 : 2.2;
+    const decay = isEpic ? 2.45 : 2.8;
     const sr = this.ctx.sampleRate;
     const len = Math.floor(sr * dur);
     const buf = this.ctx.createBuffer(2, len, sr);
@@ -258,10 +258,38 @@ export class SoundEngine {
     src.stop(t0 + dur + 0.04);
   }
 
+  /** Gentle breathy pastoral tin-whistle note (for 'fellowship' theme). */
+  _whistle(freq, dur, { gain = 0.045, delay = 0, dest = this.ambientGain } = {}) {
+    if (!this.ctx || !dest) return;
+    const t0 = this.ctx.currentTime + delay;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(freq, t0);
+    const over = this.ctx.createOscillator();
+    over.type = 'triangle';
+    over.frequency.setValueAtTime(freq * 2, t0);
+    const overG = this.ctx.createGain();
+    overG.gain.value = 0.14;
+    const vib = this.ctx.createOscillator();
+    vib.frequency.value = 5.4;
+    const vibG = this.ctx.createGain();
+    vibG.gain.value = freq * 0.006;
+    vib.connect(vibG); vibG.connect(osc.frequency);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.0008, t0);
+    g.gain.linearRampToValueAtTime(gain, t0 + 0.12);
+    g.gain.exponentialRampToValueAtTime(0.0008, t0 + dur);
+    osc.connect(g); over.connect(overG); overG.connect(g); g.connect(dest);
+    osc.start(t0); over.start(t0); vib.start(t0);
+    osc.stop(t0 + dur + 0.05); over.stop(t0 + dur + 0.05); vib.stop(t0 + dur + 0.05);
+    this._noise(dur * 0.85, { filterType: 'bandpass', freq: freq * 1.8, q: 5.5, gain: gain * 0.16, delay, dest });
+  }
+
   _startAmbient() {
     if (!this.ctx || !this.ambientGain) return;
     const now = this.ctx.currentTime;
     const isMagic = this.profile === 'magical';
+    const isFellowship = this.profile === 'fellowship';
 
     // 1. Soft hall air / canyon wind bed with gentle LFO sweep
     const windSrc = this.ctx.createBufferSource();
@@ -282,8 +310,8 @@ export class SoundEngine {
     windSrc.start(now); windLfo.start(now);
     this._ambientNodes.push(windSrc, windLfo, windG);
 
-    // 2. Warm continuous detuned string/cello drone (D minor for magical, B/D Phrygian fifth for epic)
-    const droneFreqs = isMagic ? [73.42, 110.0, 146.83] : [61.74, 92.5, 123.47];
+    // 2. Warm continuous detuned string/cello drone (D minor for magical, D/A fifth for fellowship, B/D Phrygian fifth for epic)
+    const droneFreqs = (isMagic || isFellowship) ? [73.42, 110.0, 146.83] : [61.74, 92.5, 123.47];
     const padFilt = this.ctx.createBiquadFilter();
     padFilt.type = 'lowpass';
     padFilt.frequency.value = isMagic ? 340 : 280;
@@ -336,6 +364,21 @@ export class SoundEngine {
             const m = motifs[this._motifIdx++ % motifs.length];
             for (const [f, d] of m) {
               this._celesta(f, 2.0, { gain: 0.048, delay: d });
+            }
+          } else if (isFellowship) {
+            // Original pastoral whistle (Shire mood), noble Gondor horn, and soft elven choir in D major
+            const mode = this._motifIdx++ % 3;
+            if (mode === 0) {
+              const notes = [[587.33, 0, 1.0], [659.25, 0.55, 0.7], [739.99, 1.05, 1.2], [880.0, 1.85, 1.1], [739.99, 2.6, 1.4], [587.33, 3.45, 1.8]];
+              for (const [f, d, dur] of notes) this._whistle(f, dur, { gain: 0.038, delay: d });
+            } else if (mode === 1) {
+              this._horn(146.83, 2.4, { gain: 0.06, delay: 0 });
+              this._horn(220.0, 2.6, { gain: 0.065, delay: 1.5 });
+              this._horn(293.66, 2.9, { gain: 0.052, delay: 3.1 });
+            } else {
+              this._choirNote(369.99, 4.4, { gain: 0.026, delay: 0 });
+              this._choirNote(440.0, 4.6, { gain: 0.024, delay: 0.4 });
+              this._choirNote(587.33, 4.2, { gain: 0.02, delay: 1.1 });
             }
           } else {
             // Noble Middle-earth-inspired horn + ethereal elven choir swells (original motifs)
@@ -435,6 +478,9 @@ export class SoundEngine {
       if (this.profile === 'magical') {
         // Wing whoosh for Buckbeak / Testrálio
         this._noise(0.22, { filterType: 'lowpass', freq: 520, endFreq: 180, gain: 0.2, delay: 0.12 });
+      } else if (this.profile === 'fellowship' && color === 'b') {
+        // Nazgul faint spectral screech on gallop
+        this._noise(0.32, { filterType: 'bandpass', freq: 1450, endFreq: 560, q: 4.5, gain: 0.14, wet: 0.5 });
       } else if (color === 'b') {
         this._tone(102, 0.26, { type: 'sawtooth', gain: 0.08, endFreq: 68 });
       }
@@ -521,7 +567,19 @@ export class SoundEngine {
 
   playAttack(pieceType, attackStyle, color) {
     this.unlock();
-    if (attackStyle === 'dual_slash' || attackStyle === 'spear_thrust' || attackStyle === 'cleaver_chop') {
+    if (attackStyle === 'pan_bonk') {
+      // Samwise's iconic cast-iron frying pan clang!
+      this._noise(0.08, { filterType: 'bandpass', freq: 2200, q: 2.0, gain: 0.22 });
+      this._tone(415, 0.36, { type: 'triangle', gain: 0.22, endFreq: 392, wet: 0.45, jitter: 0 });
+      this._tone(865, 0.3, { type: 'sine', gain: 0.14, wet: 0.45, jitter: 0 });
+      this._tone(1490, 0.24, { type: 'triangle', gain: 0.1, wet: 0.4, jitter: 0 });
+      this._tone(2310, 0.16, { type: 'sine', gain: 0.06, wet: 0.35, jitter: 0 });
+    } else if (attackStyle === 'wraith_slash') {
+      // Witch-king / Mouth of Sauron spectral screech + dark blade sweep
+      this._noise(0.42, { filterType: 'bandpass', freq: 1850, endFreq: 520, q: 5.2, gain: 0.24, wet: 0.55 });
+      this._tone(196, 0.4, { type: 'sawtooth', gain: 0.12, endFreq: 68, wet: 0.5 });
+      this._horn(98, 0.48, { gain: 0.12, attack: 0.02, dest: this.sfxGain });
+    } else if (attackStyle === 'dual_slash' || attackStyle === 'spear_thrust' || attackStyle === 'cleaver_chop') {
       this._noise(0.15, { filterType: 'bandpass', freq: 2400, endFreq: 680, q: 1.5, gain: 0.24, wet: 0.25 });
       this._tone(color === 'w' ? 1240 : 680, 0.11, { type: 'triangle', gain: 0.09, endFreq: 320 });
     } else if (attackStyle === 'horse_cleave' || attackStyle === 'warg_pounce') {
@@ -571,7 +629,7 @@ export class SoundEngine {
     this._noise(0.13, { filterType: 'highpass', freq: 1400, gain: 0.26, wet: 0.3 });
 
     // Layer 2: Material crunch (marble/stone vs forged iron)
-    const isIron = this.profile === 'epic-forge' && victimColor === 'b';
+    const isIron = (this.profile === 'epic-forge' || this.profile === 'fellowship') && victimColor === 'b';
     this._noise(0.32 * weight, {
       filterType: 'bandpass',
       freq: isIron ? 980 : 660,
