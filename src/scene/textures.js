@@ -2,6 +2,66 @@ import * as THREE from 'three';
 
 const cache = new Map();
 
+/** Releases all cached procedural CanvasTextures from GPU memory (called on theme switch). */
+export function disposeTextureCache() {
+  for (const val of cache.values()) {
+    if (!val) continue;
+    if (typeof val.dispose === 'function') {
+      val.dispose();
+    } else if (typeof val === 'object') {
+      for (const sub of Object.values(val)) {
+        if (sub && typeof sub.dispose === 'function') sub.dispose();
+      }
+    }
+  }
+  cache.clear();
+}
+
+/** Single 512x512 top texture for the ultra-light Classic board (64 squares + frame + A-H / 1-8 coords). */
+export function getClassicBoardTexture(lightHex = '#f0dfb8', darkHex = '#8b5a34', frameHex = '#4a2c17', coordHex = '#f0d8a3') {
+  const key = `classic-board:${lightHex}:${darkHex}:${frameHex}:${coordHex}`;
+  if (cache.has(key)) return cache.get(key);
+  const size = 512;
+  const pad = 42;
+  const boardPx = size - pad * 2;
+  const tile = boardPx / 8;
+  const c = makeCanvas(size);
+  const ctx = c.getContext('2d');
+
+  ctx.fillStyle = frameHex;
+  ctx.fillRect(0, 0, size, size);
+  ctx.strokeStyle = 'rgba(216, 180, 108, 0.55)';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(pad - 3, pad - 3, boardPx + 6, boardPx + 6);
+
+  for (let r = 0; r < 8; r++) {
+    for (let f = 0; f < 8; f++) {
+      ctx.fillStyle = (r + f) % 2 === 0 ? lightHex : darkHex;
+      ctx.fillRect(pad + f * tile, pad + r * tile, tile, tile);
+    }
+  }
+
+  ctx.fillStyle = coordHex;
+  ctx.font = 'bold 17px Georgia, serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const files = 'ABCDEFGH';
+  for (let i = 0; i < 8; i++) {
+    const cx = pad + (i + 0.5) * tile;
+    ctx.fillText(files[i], cx, size - pad / 2);
+    ctx.fillText(files[i], cx, pad / 2);
+    const cy = pad + (i + 0.5) * tile;
+    const rank = String(8 - i);
+    ctx.fillText(rank, pad / 2, cy);
+    ctx.fillText(rank, size - pad / 2, cy);
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  cache.set(key, tex);
+  return tex;
+}
+
 function seededRandom(seed) {
   let s = seed >>> 0;
   return () => {

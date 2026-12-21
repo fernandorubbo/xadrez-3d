@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {
   getChamberFloorTexture,
+  getClassicBoardTexture,
   getCoordTexture,
   getGlowTexture,
   getRingInscriptionTexture,
@@ -188,15 +189,51 @@ function addPanoramicCylinder(group, url, { radius = 34, height = 28, y = 7.5, r
   group.add(cyl);
 
   envTexLoader.load(url, (tex) => {
+    if (mat.userData.disposed) {
+      tex.dispose();
+      return;
+    }
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.wrapS = mirror ? THREE.MirroredRepeatWrapping : THREE.RepeatWrapping;
     tex.wrapT = THREE.ClampToEdgeWrapping;
     tex.repeat.set(repeatX, 1);
+    tex.userData.ownedByEnv = true;
     mat.map = tex;
     mat.color.setHex(tint);
     mat.needsUpdate = true;
   });
   return cyl;
+}
+
+function buildClassicBoard(theme) {
+  const env = theme.environment;
+  const group = new THREE.Group();
+  group.name = 'chess-board-classic';
+
+  // Exact scale so the 428px inner grid inside the 512px texture aligns 1:1 with 8.0 world units
+  const boardSpan = (8 * 512) / (512 - 42 * 2);
+  const toHex = (n) => `#${n.toString(16).padStart(6, '0')}`;
+  const topTex = getClassicBoardTexture(toHex(env.lightTile), toHex(env.darkTile), toHex(env.frameColor), env.coordColor);
+
+  // 2 draw calls total for the entire board, frame, and A-H / 1-8 coordinates!
+  const base = new THREE.Mesh(
+    new THREE.BoxGeometry(boardSpan, 0.28, boardSpan),
+    new THREE.MeshLambertMaterial({ color: env.frameColor })
+  );
+  base.position.y = -0.145;
+  base.receiveShadow = true;
+  group.add(base);
+
+  const top = new THREE.Mesh(
+    new THREE.PlaneGeometry(boardSpan, boardSpan),
+    new THREE.MeshLambertMaterial({ map: topTex })
+  );
+  top.rotation.x = -Math.PI / 2;
+  top.position.y = 0.0;
+  top.receiveShadow = true;
+  group.add(top);
+
+  return { group, tileMeshes: [top], cornerFlames: [] };
 }
 
 function buildGothicChamber(group) {
@@ -633,8 +670,11 @@ function buildPelennorHorizon(group) {
 export function createEnvironment(theme, { showEnvironment = true } = {}) {
   const root = new THREE.Group();
   root.name = `env-${theme.id}`;
+  const isClassic = theme.environment.type === 'classic';
 
-  const { group: boardGroup, tileMeshes, cornerFlames } = buildBoard(theme);
+  const { group: boardGroup, tileMeshes, cornerFlames } = isClassic
+    ? buildClassicBoard(theme)
+    : buildBoard(theme);
   root.add(boardGroup);
 
   const worldGroup = new THREE.Group();
@@ -643,10 +683,10 @@ export function createEnvironment(theme, { showEnvironment = true } = {}) {
 
   let worldBuilt = false;
   let updateWorld = null;
-  let envVisible = Boolean(showEnvironment);
+  let envVisible = !isClassic && Boolean(showEnvironment);
 
   const ensureWorld = () => {
-    if (worldBuilt) return;
+    if (worldBuilt || isClassic) return;
     worldBuilt = true;
     const envType = theme.environment.type;
     updateWorld = envType === 'split-horizon'
@@ -657,7 +697,7 @@ export function createEnvironment(theme, { showEnvironment = true } = {}) {
   };
 
   const setEnvironmentVisible = (visible) => {
-    envVisible = Boolean(visible);
+    envVisible = !isClassic && Boolean(visible);
     if (envVisible) ensureWorld();
     worldGroup.visible = envVisible;
     for (const b of cornerFlames) {
@@ -667,10 +707,31 @@ export function createEnvironment(theme, { showEnvironment = true } = {}) {
 
   setEnvironmentVisible(envVisible);
 
+  const dispose = () => {
+    const geoms = new Set();
+    const mats = new Set();
+    root.traverse((obj) => {
+      if (obj.geometry) geoms.add(obj.geometry);
+      if (obj.material) {
+        if (Array.isArray(obj.material)) obj.material.forEach((m) => mats.add(m));
+        else mats.add(obj.material);
+      }
+    });
+    for (const m of mats) {
+      m.userData.disposed = true;
+      for (const k of ['map', 'bumpMap', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap']) {
+        if (m[k]?.userData?.ownedByEnv) m[k].dispose();
+      }
+      m.dispose();
+    }
+    for (const g of geoms) g.dispose();
+  };
+
   return {
     root,
     tileMeshes,
     setEnvironmentVisible,
+    dispose,
     update: (time, dt, state) => {
       if (!envVisible) return;
       for (const b of cornerFlames) {

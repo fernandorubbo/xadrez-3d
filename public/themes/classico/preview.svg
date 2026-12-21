@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="45%" r="70%">
+      <stop offset="0%" stop-color="#243b2f"/>
+      <stop offset="100%" stop-color="#101b15"/>
+    </radialGradient>
+    <linearGradient id="frame" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#6b4428"/>
+      <stop offset="100%" stop-color="#3c2312"/>
+    </linearGradient>
+    <linearGradient id="shadow" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#000" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#000" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="360" fill="url(#bg)"/>
+  <ellipse cx="320" cy="272" rx="235" ry="42" fill="url(#shadow)"/>
+  <!-- Perspective board -->
+  <polygon points="150,152 490,152 555,274 85,274" fill="url(#frame)" stroke="#2b170b" stroke-width="4"/>
+  <g>
+    <!-- 4x4 stylized classic tiles -->
+    <polygon points="175,162 247,162 238,186 159,186" fill="#f0dfb8"/>
+    <polygon points="247,162 320,162 320,186 238,186" fill="#8b5a34"/>
+    <polygon points="320,162 393,162 402,186 320,186" fill="#f0dfb8"/>
+    <polygon points="393,162 465,162 481,186 402,186" fill="#8b5a34"/>
+
+    <polygon points="159,186 238,186 229,212 142,212" fill="#8b5a34"/>
+    <polygon points="238,186 320,186 320,212 229,212" fill="#f0dfb8"/>
+    <polygon points="320,186 402,186 411,212 320,212" fill="#8b5a34"/>
+    <polygon points="402,186 481,186 498,212 411,212" fill="#f0dfb8"/>
+
+    <polygon points="142,212 229,212 219,238 124,238" fill="#f0dfb8"/>
+    <polygon points="229,212 320,212 320,238 219,238" fill="#8b5a34"/>
+    <polygon points="320,212 411,212 421,238 320,238" fill="#f0dfb8"/>
+    <polygon points="411,212 498,212 516,238 421,238" fill="#8b5a34"/>
+
+    <polygon points="124,238 219,238 209,264 106,264" fill="#8b5a34"/>
+    <polygon points="219,238 320,238 320,264 209,264" fill="#f0dfb8"/>
+    <polygon points="320,238 421,238 431,264 320,264" fill="#8b5a34"/>
+    <polygon points="421,238 516,238 534,264 431,264" fill="#f0dfb8"/>
+  </g>
+  <polygon points="85,274 555,274 555,286 85,286" fill="#2d190c"/>
+  <!-- Classic Staunton glyphs -->
+  <g text-anchor="middle" font-family="Georgia, serif">
+    <!-- Dark King & Knight -->
+    <text x="366" y="182" font-size="78" fill="#24160e" stroke="#d8b57c" stroke-width="1.4">♚</text>
+    <text x="444" y="198" font-size="60" fill="#2b1b11" stroke="#c9a56e" stroke-width="1.2">♞</text>
+    <!-- Light Queen & King -->
+    <text x="272" y="218" font-size="88" fill="#fbf4e2" stroke="#5b3a22" stroke-width="1.8">♔</text>
+    <text x="192" y="226" font-size="70" fill="#f7edd6" stroke="#5b3a22" stroke-width="1.6">♕</text>
+  </g>
+</svg>

@@ -13,7 +13,139 @@ const cutoutResolved = new Map(); // key -> { front: THREE.Texture, back: THREE.
 const gltfLoader = new GLTFLoader();
 const texLoader = new THREE.TextureLoader();
 
+let activeThemeId = null;
+let sharedContactGeo = null;
+let sharedContactMat = null;
+let classicAssets = null; // { geoms: { p,r,b,q,k,n }, mats: { w, b } }
+
+function disposeMaterialWithMaps(mat, includeMaps = true) {
+  if (!mat) return;
+  if (includeMaps) {
+    for (const k of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap', 'bumpMap', 'alphaMap']) {
+      if (mat[k] && typeof mat[k].dispose === 'function' && !mat[k].userData?.cachedInTextures) {
+        mat[k].dispose();
+      }
+    }
+  }
+  mat.dispose();
+}
+
+function disposeObjectTree(root, includeMaps = true) {
+  const geoms = new Set();
+  const mats = new Set();
+  root.traverse((child) => {
+    if (child.isSkinnedMesh && child.skeleton) child.skeleton.dispose();
+    if (child.geometry) geoms.add(child.geometry);
+    if (child.material) {
+      if (Array.isArray(child.material)) child.material.forEach((m) => mats.add(m));
+      else mats.add(child.material);
+    }
+  });
+  for (const m of mats) disposeMaterialWithMaps(m, includeMaps);
+  for (const g of geoms) g.dispose();
+}
+
+export function setActivePieceTheme(themeId) {
+  activeThemeId = themeId;
+}
+
+/** Releases per-instance GPU resources (cloned Skeleton bone textures, non-shared standee/procedural meshes). */
+export function disposePieceInstance(root) {
+  if (!root) return;
+  const geoms = new Set();
+  const mats = new Set();
+  const rig = root.userData?.rig;
+  const sharesTemplate = Boolean(rig?.isGlb || rig?.isClassic);
+  root.traverse((child) => {
+    if (child.isSkinnedMesh && child.skeleton) child.skeleton.dispose();
+    if (child.userData?.shared) return;
+    if (sharesTemplate) return;
+    if (child.geometry) geoms.add(child.geometry);
+    if (child.material) {
+      if (Array.isArray(child.material)) child.material.forEach((m) => mats.add(m));
+      else mats.add(child.material);
+    }
+  });
+  for (const m of mats) {
+    if (!m.userData?.shared) m.dispose(); // Shared faction materials belong to materialCache
+  }
+  for (const g of geoms) g.dispose();
+}
+
+/** Releases only the GLB or cutout assets of `themeId` when switching between 3D and 2.5D. */
+export function disposeStyleAssets(themeId, dropStyle) {
+  if (!themeId) return;
+  if (dropStyle === '3d') {
+    const urlNeedle = `/themes/${themeId}/`;
+    for (const [url, scene] of Array.from(glbResolved.entries())) {
+      if (url.includes(urlNeedle)) {
+        disposeObjectTree(scene, true);
+        glbResolved.delete(url);
+        glbCache.delete(url);
+      }
+    }
+    for (const url of Array.from(glbCache.keys())) {
+      if (url.includes(urlNeedle)) glbCache.delete(url);
+    }
+  } else if (dropStyle === 'standee') {
+    const keyPrefix = `${themeId}:`;
+    for (const [key, pair] of Array.from(cutoutResolved.entries())) {
+      if (key.startsWith(keyPrefix)) {
+        pair.front?.dispose();
+        pair.back?.dispose();
+        cutoutResolved.delete(key);
+        cutoutCache.delete(key);
+      }
+    }
+    for (const key of Array.from(cutoutCache.keys())) {
+      if (key.startsWith(keyPrefix)) cutoutCache.delete(key);
+    }
+  }
+}
+
+/** Releases all cached GLB templates, textures, cutouts, and materials belonging to `themeId`. */
+export function disposeThemeAssets(themeId) {
+  if (!themeId) return;
+  if (themeId === 'classico' && classicAssets) {
+    Object.values(classicAssets.geoms).forEach((g) => g.dispose());
+    Object.values(classicAssets.mats).forEach((m) => m.dispose());
+    classicAssets = null;
+  }
+  const urlNeedle = `/themes/${themeId}/`;
+  for (const [url, scene] of Array.from(glbResolved.entries())) {
+    if (url.includes(urlNeedle)) {
+      disposeObjectTree(scene, true);
+      glbResolved.delete(url);
+      glbCache.delete(url);
+    }
+  }
+  for (const url of Array.from(glbCache.keys())) {
+    if (url.includes(urlNeedle)) glbCache.delete(url);
+  }
+  const keyPrefix = `${themeId}:`;
+  for (const [key, pair] of Array.from(cutoutResolved.entries())) {
+    if (key.startsWith(keyPrefix)) {
+      pair.front?.dispose();
+      pair.back?.dispose();
+      cutoutResolved.delete(key);
+      cutoutCache.delete(key);
+    }
+  }
+  for (const key of Array.from(cutoutCache.keys())) {
+    if (key.startsWith(keyPrefix)) cutoutCache.delete(key);
+  }
+  for (const [key, matBag] of Array.from(materialCache.entries())) {
+    if (key.startsWith(keyPrefix)) {
+      for (const m of Object.values(matBag)) {
+        if (m && typeof m.dispose === 'function') m.dispose(); // stone maps released by disposeTextureCache()
+      }
+      materialCache.delete(key);
+    }
+  }
+}
+
 export function preloadThemeCutouts(theme, onLoaded) {
+  if (!theme || theme.isClassic) return;
   for (const color of ['w', 'b']) {
     for (const type of ['k', 'q', 'r', 'b', 'n', 'p']) {
       const cutKey = theme.pieces[color]?.[type]?.cutoutKey || `${color}_${type}`;
@@ -34,11 +166,18 @@ export function preloadThemeCutouts(theme, onLoaded) {
         );
       });
       const promise = Promise.all([loadTex(frontUrl), loadTex(backUrl)]).then(([front, back]) => {
+        if (activeThemeId && activeThemeId !== theme.id) {
+          front?.dispose();
+          back?.dispose();
+          return false;
+        }
         if (front && back) {
           cutoutResolved.set(key, { front, back });
           if (onLoaded) onLoaded(theme.id, color, type);
           return true;
         }
+        front?.dispose();
+        back?.dispose();
         return false;
       });
       cutoutCache.set(key, promise);
@@ -47,6 +186,7 @@ export function preloadThemeCutouts(theme, onLoaded) {
 }
 
 export function preloadThemeModels(theme, onLoaded) {
+  if (!theme || theme.isClassic) return;
   for (const color of ['w', 'b']) {
     for (const type of ['k', 'q', 'r', 'b', 'n', 'p']) {
       const url = theme.pieces[color]?.[type]?.glbUrl;
@@ -57,11 +197,18 @@ export function preloadThemeModels(theme, onLoaded) {
           (gltf) => {
             const scene = gltf.scene || gltf.scenes?.[0];
             if (!scene) { resolve(null); return; }
+            if (activeThemeId && activeThemeId !== theme.id) {
+              disposeObjectTree(scene, true);
+              resolve(null);
+              return;
+            }
             scene.traverse((child) => {
               if (child.isMesh && child.material) {
                 child.castShadow = true;
                 child.receiveShadow = true;
-                const mat = child.material.clone();
+                const oldMat = child.material;
+                const mat = oldMat.clone();
+                oldMat.dispose();
                 if (mat.isMeshStandardMaterial) {
                   // Keep baked PBR / hand-painted textures crisp and vivid without an HDRI
                   mat.roughness = THREE.MathUtils.clamp(mat.roughness ?? 0.62, 0.42, 0.68);
@@ -167,6 +314,9 @@ function getFactionMaterials(theme, color) {
   });
 
   const mats = { stone, secondary, metal, silver, bone, pedestal, ring, glow, gem };
+  for (const m of Object.values(mats)) {
+    if (m) m.userData.shared = true;
+  }
   materialCache.set(key, mats);
   return mats;
 }
@@ -1059,7 +1209,76 @@ function buildPawn(theme, color, mats) {
   return { body, head, shield, weapon, weaponL };
 }
 
-function buildStandeeRig(theme, color, type, frontTex, backTex, mats) {
+function lathe(pts, segs = 14) {
+  return new THREE.LatheGeometry(pts.map(([r, y]) => new THREE.Vector2(r, y)), segs);
+}
+
+function getClassicAssets() {
+  if (classicAssets) return classicAssets;
+  // Classic low-poly Staunton silhouettes (normalized roughly to target board heights, shared across all pieces!)
+  const knightShape = new THREE.Shape();
+  knightShape.moveTo(-0.18, 0.0);
+  knightShape.lineTo(0.18, 0.0);
+  knightShape.lineTo(0.14, 0.24);
+  knightShape.quadraticCurveTo(0.22, 0.48, 0.08, 0.72);
+  knightShape.lineTo(0.12, 0.86); // ear
+  knightShape.lineTo(0.01, 0.78);
+  knightShape.quadraticCurveTo(-0.18, 0.74, -0.26, 0.56); // muzzle
+  knightShape.lineTo(-0.19, 0.46);
+  knightShape.quadraticCurveTo(-0.07, 0.50, -0.05, 0.36);
+  knightShape.lineTo(-0.15, 0.22);
+  knightShape.closePath();
+  const knightHead = new THREE.ExtrudeGeometry(knightShape, { depth: 0.18, bevelEnabled: true, bevelThickness: 0.03, bevelSize: 0.025, bevelSegments: 1, curveSegments: 6 });
+  knightHead.translate(0, 0, -0.09);
+  knightHead.rotateY(Math.PI / 2); // muzzle faces +Z
+
+  classicAssets = {
+    geoms: {
+      p: lathe([[0, 0], [0.28, 0], [0.29, 0.06], [0.21, 0.14], [0.15, 0.22], [0.11, 0.44], [0.16, 0.49], [0.1, 0.54], [0.16, 0.64], [0.14, 0.74], [0, 0.78]]),
+      r: lathe([[0, 0], [0.32, 0], [0.33, 0.07], [0.24, 0.16], [0.19, 0.26], [0.17, 0.68], [0.26, 0.76], [0.26, 0.94], [0.19, 0.94], [0.19, 0.84], [0, 0.84]]),
+      b: lathe([[0, 0], [0.31, 0], [0.32, 0.07], [0.23, 0.16], [0.16, 0.28], [0.12, 0.64], [0.19, 0.70], [0.12, 0.76], [0.19, 0.92], [0.12, 1.08], [0.05, 1.14], [0, 1.17]]),
+      q: lathe([[0, 0], [0.34, 0], [0.35, 0.08], [0.26, 0.18], [0.18, 0.30], [0.13, 0.78], [0.22, 0.84], [0.14, 0.92], [0.24, 1.14], [0.17, 1.18], [0.09, 1.24], [0, 1.32]]),
+      k: lathe([[0, 0], [0.35, 0], [0.36, 0.08], [0.27, 0.18], [0.19, 0.32], [0.14, 0.88], [0.23, 0.95], [0.15, 1.03], [0.22, 1.26], [0.12, 1.32], [0.04, 1.36], [0, 1.38]]),
+      kCrossV: new THREE.BoxGeometry(0.06, 0.24, 0.06),
+      kCrossH: new THREE.BoxGeometry(0.18, 0.06, 0.06),
+      nBase: lathe([[0, 0], [0.31, 0], [0.32, 0.07], [0.23, 0.16], [0.19, 0.24], [0, 0.24]]),
+      nHead: knightHead,
+    },
+    mats: {
+      w: new THREE.MeshLambertMaterial({ color: 0xe6d8bc, emissive: 0x000000 }),
+      b: new THREE.MeshLambertMaterial({ color: 0x4f321e, emissive: 0x100904 }),
+    },
+  };
+  return classicAssets;
+}
+
+function buildClassicStauntonRig(color, type) {
+  const { geoms, mats } = getClassicAssets();
+  const mat = mats[color];
+  const body = new THREE.Group();
+  if (type === 'n') {
+    const base = new THREE.Mesh(geoms.nBase, mat);
+    const head = new THREE.Mesh(geoms.nHead, mat);
+    head.position.y = 0.2;
+    base.castShadow = head.castShadow = true;
+    body.add(base, head);
+  } else {
+    const m = new THREE.Mesh(geoms[type], mat);
+    m.castShadow = true;
+    body.add(m);
+    if (type === 'k') {
+      const cv = new THREE.Mesh(geoms.kCrossV, mat);
+      cv.position.y = 1.48;
+      const ch = new THREE.Mesh(geoms.kCrossH, mat);
+      ch.position.y = 1.52;
+      cv.castShadow = ch.castShadow = true;
+      body.add(cv, ch);
+    }
+  }
+  return { body, isClassic: true };
+}
+
+function buildStandeeRig(theme, color, type, frontTex, backTex, mats, simple = false) {
   const body = new THREE.Group();
   const imgW = frontTex.image?.width || 300;
   const imgH = frontTex.image?.height || 540;
@@ -1076,23 +1295,23 @@ function buildStandeeRig(theme, color, type, frontTex, backTex, mats) {
   // Subtle 3D circular anchor base & metallic collar tightly hugging the pedestal
   const baseR = type === 'p' ? 0.25 : 0.30;
   const baseDisc = new THREE.Mesh(
-    new THREE.CylinderGeometry(baseR, baseR * 1.05, 0.045, 24),
+    new THREE.CylinderGeometry(baseR, baseR * 1.05, 0.045, simple ? 10 : 20),
     mats.pedestal
   );
   baseDisc.position.y = 0.022;
   body.add(baseDisc);
 
-  const collar = new THREE.Mesh(
-    new THREE.TorusGeometry(baseR * 1.0, 0.018, 8, 28),
-    theme.id === 'aneis-do-poder' && color === 'b' && type === 'k' ? mats.glow : mats.ring
-  );
-  collar.rotation.x = Math.PI / 2;
-  collar.position.y = 0.042;
-  body.add(collar);
+  if (!simple) {
+    const collarMat = theme.id === 'aneis-do-poder' && color === 'b' && type === 'k' ? mats.glow : mats.ring;
+    const collar = new THREE.Mesh(new THREE.TorusGeometry(baseR * 1.0, 0.018, 6, 20), collarMat);
+    collar.rotation.x = Math.PI / 2;
+    collar.position.y = 0.042;
+    body.add(collar);
+  }
 
   const planeGeo = new THREE.PlaneGeometry(w, h);
   const centerY = 0.028 + h / 2;
-  const halfDepth = 0.017;
+  const halfDepth = simple ? 0.008 : 0.017;
 
   // Front face (+Z) — baked studio lighting stays razor sharp even without a GPU!
   const frontMat = new THREE.MeshBasicMaterial({
@@ -1119,21 +1338,23 @@ function buildStandeeRig(theme, color, type, frontTex, backTex, mats) {
   backMesh.position.set(0, centerY, -halfDepth);
   body.add(backMesh);
 
-  // Stacked inner sculpted core slices so the figurine looks thick & solid from angled 3/4 views
-  const edgeTint = color === 'w'
-    ? (theme.id === 'aneis-do-poder' ? 0xb9aa8c : 0x9e9078)
-    : (theme.id === 'aneis-do-poder' ? 0x3b3330 : 0x2f343c);
-  const coreMat = new THREE.MeshBasicMaterial({
-    map: frontTex,
-    color: edgeTint,
-    transparent: true,
-    alphaTest: 0.48,
-    side: THREE.DoubleSide,
-  });
-  for (const zOff of [-0.013, -0.008, -0.003, 0, 0.003, 0.008, 0.013]) {
-    const slice = new THREE.Mesh(planeGeo, coreMat);
-    slice.position.set(0, centerY, zOff);
-    body.add(slice);
+  // Stacked inner sculpted core slices (skipped in Low mode to cut 224 alphaTest draw calls!)
+  if (!simple) {
+    const edgeTint = color === 'w'
+      ? (theme.id === 'aneis-do-poder' ? 0xb9aa8c : 0x9e9078)
+      : (theme.id === 'aneis-do-poder' ? 0x3b3330 : 0x2f343c);
+    const coreMat = new THREE.MeshBasicMaterial({
+      map: frontTex,
+      color: edgeTint,
+      transparent: true,
+      alphaTest: 0.48,
+      side: THREE.DoubleSide,
+    });
+    for (const zOff of [-0.013, -0.008, -0.003, 0, 0.003, 0.008, 0.013]) {
+      const slice = new THREE.Mesh(planeGeo, coreMat);
+      slice.position.set(0, centerY, zOff);
+      body.add(slice);
+    }
   }
 
   return { body, isStandee: true };
@@ -1143,8 +1364,7 @@ function buildStandeeRig(theme, color, type, frontTex, backTex, mats) {
  * Builds a complete, height-normalized, articulated 3D chess statue (or HD double-faced cutout figurine)
  * for `theme`, `color`, and `type`.
  */
-export function createPieceMesh(theme, color, type, id, pieceStyle = '3d') {
-  const mats = getFactionMaterials(theme, color);
+export function createPieceMesh(theme, color, type, id, pieceStyle = '3d', lowQuality = false) {
   const root = new THREE.Group();
   root.name = `piece-${id}`;
 
@@ -1154,13 +1374,16 @@ export function createPieceMesh(theme, color, type, id, pieceStyle = '3d') {
   const cachedGlb = glbUrl ? glbResolved.get(glbUrl) : null;
   const cachedCutout = cutoutResolved.get(`${theme.id}:${cutKey}`) || null;
 
-  // Soft dark contact-shadow disc beneath pedestal (keeps pieces grounded even in Low/no-GPU mode with shadowMap off!)
-  const contactDisc = new THREE.Mesh(
-    new THREE.CircleGeometry(type === 'p' ? 0.38 : 0.44, 22),
-    new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.38, depthWrite: false })
-  );
+  // Shared soft dark contact-shadow disc beneath pedestal (1 geometry + 1 material for the whole board)
+  if (!sharedContactGeo) {
+    sharedContactGeo = new THREE.CircleGeometry(0.42, 16);
+    sharedContactMat = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.36, depthWrite: false });
+  }
+  const contactDisc = new THREE.Mesh(sharedContactGeo, sharedContactMat);
   contactDisc.rotation.x = -Math.PI / 2;
   contactDisc.position.y = 0.008;
+  contactDisc.scale.setScalar(type === 'p' ? 0.88 : 1.0);
+  contactDisc.userData.shared = true;
   root.add(contactDisc);
 
   let pedestal = null;
@@ -1168,8 +1391,13 @@ export function createPieceMesh(theme, color, type, id, pieceStyle = '3d') {
   let rig;
   let s = 1.0;
 
-  if (pieceStyle === 'standee' && cachedCutout) {
-    rig = buildStandeeRig(theme, color, type, cachedCutout.front, cachedCutout.back, mats);
+  if (theme.isClassic) {
+    rig = buildClassicStauntonRig(color, type);
+    statueHolder.add(rig.body);
+    root.add(statueHolder);
+  } else if (pieceStyle === 'standee' && cachedCutout) {
+    const mats = getFactionMaterials(theme, color);
+    rig = buildStandeeRig(theme, color, type, cachedCutout.front, cachedCutout.back, mats, lowQuality);
     statueHolder.add(rig.body);
     root.add(statueHolder);
   } else if (cachedGlb) {
@@ -1236,6 +1464,7 @@ export function createPieceMesh(theme, color, type, id, pieceStyle = '3d') {
     }
     rig = { body, isGlb: true, bones: boneMap, anchors, weaponSide: anchorCfg.weapon || 'R', isWideRest: Boolean(anchorCfg.rest?.armR || anchorCfg.rest?.armL) };
   } else {
+    const mats = getFactionMaterials(theme, color);
     pedestal = buildPedestal(mats, type === 'p' ? 0.32 : 0.37, 0.18, theme.id === 'aneis-do-poder' && color === 'b' && type === 'k');
     root.add(pedestal);
 

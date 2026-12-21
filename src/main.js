@@ -492,6 +492,7 @@ class XadrezApp {
       const active = t.id === this.theme.id;
       const card = document.createElement('button');
       card.type = 'button';
+      card.dataset.themeId = t.id;
       card.className = `theme-card${active ? ' is-active' : ''}`;
       card.innerHTML = `
         <img class="theme-card-hero" src="${t.boardPreview}" alt="${t.name}" />
@@ -519,6 +520,14 @@ class XadrezApp {
     grid.innerHTML = '';
     if (this.galleryTab === 'action') {
       this.dom.gallerySub.textContent = `${this.theme.name} — Cenas-chave conceituais de ataque e destruição`;
+      if (!this.theme.actionPreviews || this.theme.actionPreviews.length === 0) {
+        const note = document.createElement('p');
+        note.className = 'setting-hint';
+        note.style.gridColumn = '1 / -1';
+        note.textContent = 'Este tema usa capturas diretas e leves, sem efeitos especiais de ataque.';
+        grid.appendChild(note);
+        return;
+      }
       for (const act of this.theme.actionPreviews) {
         const card = document.createElement('div');
         card.className = 'gallery-card';
@@ -538,8 +547,11 @@ class XadrezApp {
       const spec = this.theme.pieces[side][type];
       const card = document.createElement('div');
       card.className = 'gallery-card';
+      const media = spec.img
+        ? `<img src="${spec.img}" alt="${spec.title}" />`
+        : `<div class="gallery-glyph is-${side}" aria-hidden="true">${PIECE_GLYPHS[side][type]}</div>`;
       card.innerHTML = `
-        <img src="${spec.img}" alt="${spec.title}" />
+        ${media}
         <div class="gallery-card-meta">
           <strong>${PIECE_GLYPHS[side][type]} ${spec.title}</strong>
           <span>${PIECE_NAMES_PT[type]}</span>
@@ -801,8 +813,11 @@ class XadrezApp {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'promo-btn';
+        const media = spec.img
+          ? `<img src="${spec.img}" alt="${spec.title}" />`
+          : `<div class="promo-glyph is-${color}" aria-hidden="true">${PIECE_GLYPHS[color][type]}</div>`;
         btn.innerHTML = `
-          <img src="${spec.img}" alt="${spec.title}" />
+          ${media}
           <strong>${PIECE_GLYPHS[color][type]} ${PIECE_NAMES_PT[type]}</strong>
         `;
         btn.addEventListener('click', () => {

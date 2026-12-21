@@ -40,12 +40,15 @@ Não precisa instalar Git, Node.js nem Python no computador do seu pai — só W
 - **Resolução 3D (`Auto` / `100%` / `75%` / `55%`):** reduz a resolução interna do canvas 3D para aliviar GPUs integradas ou renderização por software. Em **Auto**, reduz automaticamente no modo **Leve** e mantém nitidez máxima (até 2x) no modo **Alta**.
 - **Qualidade gráfica (`Automática` / `Leve` / `Alta`):** detecta automaticamente renderização por software, GPUs integradas antigas ou queda sustentada de FPS e ativa o modo **Leve** (sem sombras dinâmicas, sem luzes pontuais extras, sem `backdrop-filter` na interface e limite suave de ~30 FPS). Todas as opções ficam salvas apenas no computador local, permitindo manter **Alta** em PCs mais potentes.
 
-## Temas incluídos (v2.2)
+## Temas incluídos (v2.4)
 
 - **Harry Potter — Xadrez de Bruxo** (*Ordem de Hogwarts* vs. *Legião das Trevas*): Dumbledore, Hermione, Harry, Rony no Bicuço, Torre do Grifo *(ou Rúbeo Hagrid, alternável por tema em Configurações)* e Armadura de Hogwarts vs. Voldemort, Bellatrix, Lúcio Malfoy, Testrálio, Torre de Azkaban e Dementador, em salão gótico 360° com vitrais, estandartes, braseiros e trilha de celesta/cordas.
 - **Os Anéis de Poder — Segunda Era** (*Povos Livres* vs. *Forças de Sauron*): Alto-Rei Gil-galad, Galadriel, Celebrimbor, Elendil · Guarda do Mar, Torre-Farol de Númenor e Guarda-Escudo vs. Sauron, A Sacerdotisa das Cinzas, Adar, Cavaleiro de Warg, Barad-dûr e Guerreiro Uruk, em altar panorâmico 360° entre Eregion e Mordor com anel rúnico iluminado e trilha de trompas/coral.
 - **O Senhor dos Anéis — A Sociedade do Anel** (*Sociedade do Anel* vs. *Sombras de Mordor*): Gandalf, o Branco, Arwen Undómiel, Aragorn, Frodo no Asfaloth, Minas Tirith *(ou Barbárvore)* e Guarda de Gondor *(ou Samwise com frigideira)* vs. Rei-Bruxo de Angmar, Balrog de Moria, Boca de Sauron, Nazgûl a Cavalo, Torre de Orthanc e Orc de Mordor *(ou Sméagol/Gollum)*, em altar panorâmico 360° entre Minas Tirith/Pelennor e Orthanc sob tempestade, com trilha de flauta pastoral, trompa e coral.
 
-> **Nota:** As imagens conceituais, os panoramas 360° e os modelos 3D `.glb` foram gerados com auxílio de IA.
+- **Xadrez Clássico — Madeira & Marfim (Ultraleve):** peças Staunton tradicionais em baixa contagem de polígonos (~5.500 triângulos e ~45 draw calls no tabuleiro inteiro, zero texturas pesadas, zero cenário ao redor), capturas diretas sem partículas e cliques suaves de madeira — ideal para PCs antigos sem GPU.
+- **Liberação automática de memória:** ao trocar de tema, todas as geometrias, materiais, texturas 1024px, esqueletos e panoramas do tema anterior são descartados da GPU/RAM (`dispose`).
+
+> **Nota:** As imagens conceituais, os panoramas 360° e os modelos 3D `.glb` dos temas de filmes/séries foram gerados com auxílio de IA.
 
 Veja os conceitos completos (30 imagens, matrizes de destruição 6x6 e direção de som) em `concepts/README.md`.

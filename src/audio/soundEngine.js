@@ -287,6 +287,7 @@ export class SoundEngine {
 
   _startAmbient() {
     if (!this.ctx || !this.ambientGain) return;
+    if (this.profile === 'classic') return; // Clean quiet club mood for Classic theme
     const now = this.ctx.currentTime;
     const isMagic = this.profile === 'magical';
     const isFellowship = this.profile === 'fellowship';
@@ -419,8 +420,17 @@ export class SoundEngine {
     this._ambientNodes = [];
   }
 
+  _woodClick(gain = 0.22, pitch = 190) {
+    this._noise(0.032, { filterType: 'bandpass', freq: pitch * 6.5, q: 2.4, gain: gain * 0.9 });
+    this._tone(pitch, 0.055, { type: 'triangle', gain, endFreq: pitch * 0.45 });
+  }
+
   playSelect(color) {
     this.unlock();
+    if (this.profile === 'classic') {
+      this._woodClick(0.11, color === 'w' ? 320 : 250);
+      return;
+    }
     this._noise(0.05, { freq: 1450, q: 2.5, gain: 0.07 });
     if (this.profile === 'magical') {
       this._celesta(color === 'w' ? 880 : 392, 0.75, { gain: 0.11, dest: this.sfxGain });
@@ -444,6 +454,10 @@ export class SoundEngine {
 
   playMove(pieceType, color, distance = 1, moveStyle = '') {
     this.unlock();
+    if (this.profile === 'classic') {
+      this._woodClick(0.22, pieceType === 'p' ? 230 : 175);
+      return;
+    }
     const dur = Math.min(0.62, 0.22 + distance * 0.065);
     if (pieceType === 'p' && moveStyle !== 'bishop_float') {
       // Two brisk armored/stone footsteps
@@ -509,6 +523,7 @@ export class SoundEngine {
 
   playCharge(attackStyle, color, duration = 0.65) {
     this.unlock();
+    if (this.profile === 'classic') return;
     const d = Math.max(0.2, duration);
     if (['beam_cast', 'arcane_slash', 'staff_pulse'].includes(attackStyle)) {
       if (color === 'w') {
@@ -567,6 +582,10 @@ export class SoundEngine {
 
   playAttack(pieceType, attackStyle, color) {
     this.unlock();
+    if (this.profile === 'classic' || attackStyle === 'classic_tap') {
+      this._woodClick(0.3, 150);
+      return;
+    }
     if (attackStyle === 'pan_bonk') {
       // Samwise's iconic cast-iron frying pan clang!
       this._noise(0.08, { filterType: 'bandpass', freq: 2200, q: 2.0, gain: 0.22 });
@@ -622,6 +641,10 @@ export class SoundEngine {
 
   playDestruction(damageType, victimType, attackerColor, victimColor) {
     this.unlock();
+    if (this.profile === 'classic') {
+      this._woodClick(0.26, 130);
+      return;
+    }
     const weight = victimType === 'p' ? 0.72 : victimType === 'r' || victimType === 'q' ? 1.3 : 1.0;
 
     // Layer 1: Impact crack
@@ -673,6 +696,11 @@ export class SoundEngine {
 
   playCheck(byColor) {
     this.unlock();
+    if (this.profile === 'classic') {
+      this._woodClick(0.24, 280);
+      setTimeout(() => this._woodClick(0.24, 340), 90);
+      return;
+    }
     if (this.profile === 'magical') {
       this._celesta(byColor === 'w' ? 880 : 415.3, 1.1, { gain: 0.11, dest: this.sfxGain });
       this._horn(byColor === 'w' ? 293.66 : 155.56, 0.85, { gain: 0.12, attack: 0.03, dest: this.sfxGain });
@@ -686,6 +714,11 @@ export class SoundEngine {
 
   playCastle(color) {
     this.unlock();
+    if (this.profile === 'classic') {
+      this._woodClick(0.22, 180);
+      setTimeout(() => this._woodClick(0.22, 210), 110);
+      return;
+    }
     this._noise(0.5, { filterType: 'lowpass', freq: 380, endFreq: 210, gain: 0.24, wet: 0.35 });
     this._celesta(color === 'w' ? 659.25 : 329.63, 0.9, { gain: 0.08, delay: 0.08, dest: this.sfxGain });
     this._tone(68, 0.24, { type: 'triangle', gain: 0.24, delay: 0.44, endFreq: 40, wet: 0.35 });

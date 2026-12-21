@@ -1,7 +1,16 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { createEnvironment, squareToWorld, worldToSquare } from './environments.js';
-import { createPieceMesh, preloadThemeCutouts, preloadThemeModels } from './pieceFactory.js';
+import {
+  createPieceMesh,
+  disposePieceInstance,
+  disposeStyleAssets,
+  disposeThemeAssets,
+  preloadThemeCutouts,
+  preloadThemeModels,
+  setActivePieceTheme,
+} from './pieceFactory.js';
+import { disposeTextureCache } from './textures.js';
 import { EffectsManager, easeInOutCubic, easeOutCubic, resetPiecePose, runTween, shortestAngleDelta } from './animations.js';
 import { PIECE_GLYPHS, PIECE_HEIGHTS } from '../themes/index.js';
 
@@ -189,7 +198,9 @@ export class ChessScene {
     }
     if (this.scene && this.theme) {
       const envCfg = this.theme.environment;
-      this.scene.fog = this.showEnvironment ? new THREE.FogExp2(envCfg.fogColor, envCfg.fogDensity) : null;
+      this.scene.fog = (!this.theme.isClassic && this.showEnvironment && envCfg.fogDensity > 0)
+        ? new THREE.FogExp2(envCfg.fogColor, envCfg.fogDensity)
+        : null;
       this.scene.background = new THREE.Color(envCfg.background);
     }
   }
@@ -206,6 +217,10 @@ export class ChessScene {
     this.resolvedQuality = low ? 'low' : 'high';
     if (typeof document !== 'undefined' && document.body) {
       document.body.classList.toggle('perf-low', low);
+    }
+    if (this.controls) {
+      // Disable damping in Low mode so the camera stops immediately instead of drifting on slow PCs
+      this.controls.enableDamping = !low;
     }
     this.effects?.setLowQuality(low);
     if (!this.renderer) return;
@@ -231,6 +246,9 @@ export class ChessScene {
       });
     }
     if (this.scene && prev !== this.resolvedQuality) {
+      if (this.pieceStyle === 'standee' && this.theme && !this.theme.isClassic && !this._isBusy) {
+        this._rebuildCurrentPieces();
+      }
       this.onQualityChange?.(this.resolvedQuality);
     }
   }
@@ -243,7 +261,7 @@ export class ChessScene {
     this.camera.position.set(0, 8.8, 9.6);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
-    this.controls.enableDamping = true;
+    this.controls.enableDamping = this.resolvedQuality !== 'low';
     this.controls.dampingFactor = 0.07;
     this.controls.maxPolarAngle = Math.PI * 0.465;
     this.controls.minPolarAngle = 0.25;
@@ -348,11 +366,48 @@ export class ChessScene {
     }
   }
 
+  _rebuildCurrentPieces() {
+    const low = this.resolvedQuality === 'low';
+    for (const [sq, oldMesh] of Array.from(this.pieces.entries())) {
+      const fresh = createPieceMesh(this.theme, oldMesh.userData.color, oldMesh.userData.type, this.nextPieceId++, this.pieceStyle, low);
+      fresh.position.copy(oldMesh.position);
+      fresh.rotation.y = oldMesh.rotation.y;
+      this.scene.remove(oldMesh);
+      disposePieceInstance(oldMesh);
+      this.scene.add(fresh);
+      this.pieces.set(sq, fresh);
+    }
+  }
+
   setTheme(theme, boardArray) {
+    const prevThemeId = this.theme?.id;
+    const changingTheme = Boolean(prevThemeId && prevThemeId !== theme.id);
+    setActivePieceTheme(theme.id);
+
+    // Clear and dispose active piece instances & previous environment first so GPU memory stays bounded
+    this.effects.clearAll();
+    for (const piece of this.pieces.values()) {
+      this.scene.remove(piece);
+      disposePieceInstance(piece);
+    }
+    this.pieces.clear();
+    if (this.env) {
+      this.scene.remove(this.env.root);
+      this.env.dispose?.();
+      this.env = null;
+    }
+    if (changingTheme) {
+      disposeThemeAssets(prevThemeId);
+      disposeTextureCache();
+      this.renderer?.renderLists?.dispose();
+    }
+
     this.theme = theme;
     const envCfg = theme.environment;
     this.scene.background = new THREE.Color(envCfg.background);
-    this.scene.fog = this.showEnvironment ? new THREE.FogExp2(envCfg.fogColor, envCfg.fogDensity) : null;
+    this.scene.fog = (!theme.isClassic && this.showEnvironment && envCfg.fogDensity > 0)
+      ? new THREE.FogExp2(envCfg.fogColor, envCfg.fogDensity)
+      : null;
 
     this.ambient.color.setHex(envCfg.ambientColor);
     this.ambient.intensity = envCfg.ambientIntensity;
@@ -364,14 +419,10 @@ export class ChessScene {
     this.rimLight.color.setHex(envCfg.rimColor);
     this.rimLight.intensity = envCfg.rimIntensity;
 
-    if (this.env) {
-      this.scene.remove(this.env.root);
-    }
     this.env = createEnvironment(theme, { showEnvironment: this.showEnvironment });
     this.scene.add(this.env.root);
     this.setQuality(this.qualityMode);
 
-    this.effects.clearAll();
     this.syncBoard(boardArray);
     this.refreshHighlights();
 
@@ -381,23 +432,27 @@ export class ChessScene {
         setTimeout(() => this._swapIfMatching(themeId, color, type), 350);
         return;
       }
+      const low = this.resolvedQuality === 'low';
       for (const [sq, oldMesh] of Array.from(this.pieces.entries())) {
         if (oldMesh.userData.color === color && oldMesh.userData.type === type) {
-          const fresh = createPieceMesh(this.theme, color, type, this.nextPieceId++, this.pieceStyle);
+          const fresh = createPieceMesh(this.theme, color, type, this.nextPieceId++, this.pieceStyle, low);
           fresh.position.copy(oldMesh.position);
           fresh.rotation.y = oldMesh.rotation.y;
           this.scene.remove(oldMesh);
+          disposePieceInstance(oldMesh);
           this.scene.add(fresh);
           this.pieces.set(sq, fresh);
         }
       }
     };
 
-    // Only download assets for the active piece style on theme load
-    if (this.pieceStyle === 'standee') {
-      preloadThemeCutouts(theme, this._swapIfMatching);
-    } else {
-      preloadThemeModels(theme, this._swapIfMatching);
+    // Only download assets for the active piece style on theme load (skipped for Classic theme)
+    if (!theme.isClassic) {
+      if (this.pieceStyle === 'standee') {
+        preloadThemeCutouts(theme, this._swapIfMatching);
+      } else {
+        preloadThemeModels(theme, this._swapIfMatching);
+      }
     }
   }
 
@@ -405,15 +460,9 @@ export class ChessScene {
     const next = style === '3d' ? '3d' : 'standee';
     if (this.pieceStyle === next) return;
     this.pieceStyle = next;
-    if (!this.theme || this._isBusy) return;
-    for (const [sq, oldMesh] of Array.from(this.pieces.entries())) {
-      const fresh = createPieceMesh(this.theme, oldMesh.userData.color, oldMesh.userData.type, this.nextPieceId++, this.pieceStyle);
-      fresh.position.copy(oldMesh.position);
-      fresh.rotation.y = oldMesh.rotation.y;
-      this.scene.remove(oldMesh);
-      this.scene.add(fresh);
-      this.pieces.set(sq, fresh);
-    }
+    if (!this.theme || this._isBusy || this.theme.isClassic) return;
+    this._rebuildCurrentPieces();
+    disposeStyleAssets(this.theme.id, next === '3d' ? 'standee' : '3d');
     if (this._swapIfMatching) {
       if (next === 'standee') preloadThemeCutouts(this.theme, this._swapIfMatching);
       else preloadThemeModels(this.theme, this._swapIfMatching);
@@ -443,17 +492,19 @@ export class ChessScene {
   syncBoard(boardArray) {
     for (const piece of this.pieces.values()) {
       this.scene.remove(piece);
+      disposePieceInstance(piece);
     }
     this.pieces.clear();
     if (!this.theme || !boardArray) return;
 
+    const low = this.resolvedQuality === 'low';
     const files = 'abcdefgh';
     for (let r = 0; r < 8; r++) {
       for (let c = 0; c < 8; c++) {
         const cell = boardArray[r][c];
         if (!cell) continue;
         const sq = files[c] + (8 - r);
-        const mesh = createPieceMesh(this.theme, cell.color, cell.type, this.nextPieceId++, this.pieceStyle);
+        const mesh = createPieceMesh(this.theme, cell.color, cell.type, this.nextPieceId++, this.pieceStyle, low);
         mesh.position.copy(squareToWorld(sq, 0));
         this.scene.add(mesh);
         this.pieces.set(sq, mesh);
@@ -655,8 +706,8 @@ export class ChessScene {
     const attFac = this.theme.factions[move.color];
     const isRanged = ['beam_cast', 'ring_pulse', 'lava_fissure', 'beacon_beam'].includes(pieceSpec.attackStyle);
 
-    // Should we launch the dynamic orbiting cinematic camera?
-    const shouldSwoop = cfg.dynamicCamera && (
+    // Should we launch the dynamic orbiting cinematic camera? (Skipped for ultra-light Classic theme)
+    const shouldSwoop = !this.theme.isClassic && cfg.dynamicCamera && (
       isCheckmate ||
       Boolean(move.promotion) ||
       Boolean(victim)
@@ -739,24 +790,36 @@ export class ChessScene {
             }, 1);
           }
           const bucket = Math.floor(t * steps);
-          if (bucket !== lastFxBucket && t > 0.15 && t < 0.85) {
+          if (!this.theme.isClassic && bucket !== lastFxBucket && t > 0.15 && t < 0.85) {
             lastFxBucket = bucket;
             this.effects.spawnDustPuff(attacker.position, dustColor, { count: 3, scale: 0.09, duration: 0.38 });
           }
         }
       });
       attacker.position.copy(p1);
-      if (pieceSpec.moveStyle === 'knight_leap') {
-        this.effects.spawnDustPuff(p1, dustColor, { count: 6, scale: 0.14, duration: 0.5 });
-      } else if (move.piece === 'r') {
-        this.effects.spawnDustPuff(p1, dustColor, { count: 6, scale: 0.15, duration: 0.52 });
-        this._shake = Math.max(this._shake, 0.04);
+      if (!this.theme.isClassic) {
+        if (pieceSpec.moveStyle === 'knight_leap') {
+          this.effects.spawnDustPuff(p1, dustColor, { count: 6, scale: 0.14, duration: 0.5 });
+        } else if (move.piece === 'r') {
+          this.effects.spawnDustPuff(p1, dustColor, { count: 6, scale: 0.15, duration: 0.52 });
+          this._shake = Math.max(this._shake, 0.04);
+        }
       }
       resetPiecePose(attacker);
     };
 
     // 2. Capture & Attack sequence OR normal move
-    if (victim) {
+    if (victim && this.theme.isClassic) {
+      // Clean, direct classic capture: glide over, crisp wood tap, quick shrink-out (no heavy VFX/particles)
+      await moveSegment(fromPos, toPos);
+      this.sound?.playAttack(move.piece, 'classic_tap', move.color);
+      await runTween(0.16, (t) => {
+        victim.scale.setScalar(Math.max(0.01, 1 - t));
+      });
+      this.scene.remove(victim);
+      disposePieceInstance(victim);
+      this.pieces.delete(capturedSq);
+    } else if (victim) {
       const arch = pieceSpec.archetype;
       const isWandCaster = WAND_CASTERS.has(arch);
       const isRonKnight = arch === 'hp_w_knight';
@@ -1260,6 +1323,7 @@ export class ChessScene {
         });
 
         this.scene.remove(victim);
+        disposePieceInstance(victim);
         this.pieces.delete(capturedSq);
 
         // Beat 5: Linger to watch debris tumble & smoothly recover attacker pose (back to relaxed idle tuck!)
@@ -1314,7 +1378,8 @@ export class ChessScene {
         attacker.scale.setScalar(1 - t * 0.65);
       });
       this.scene.remove(attacker);
-      const promoted = createPieceMesh(this.theme, move.color, move.promotion, this.nextPieceId++, this.pieceStyle);
+      disposePieceInstance(attacker);
+      const promoted = createPieceMesh(this.theme, move.color, move.promotion, this.nextPieceId++, this.pieceStyle, this.resolvedQuality === 'low');
       promoted.position.copy(toPos);
       promoted.scale.setScalar(0.35);
       this.scene.add(promoted);
