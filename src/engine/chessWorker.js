@@ -83,13 +83,51 @@ const PST_K_END = [
 const PST = { p: PST_P, n: PST_N, b: PST_B, r: PST_R, q: PST_Q };
 
 export const DIFFICULTY_PRESETS = {
-  1: { name: 'Aprendiz', elo: '~450', depth: 1, timeMs: 120, noise: 240, blunderChance: 0.34, topPool: 7 },
-  2: { name: 'Casual', elo: '~700', depth: 1, timeMs: 160, noise: 130, blunderChance: 0.16, topPool: 4 },
-  3: { name: 'Clube', elo: '~1000', depth: 2, timeMs: 260, noise: 65, blunderChance: 0.06, topPool: 3 },
-  4: { name: 'Estrategista', elo: '~1300', depth: 3, timeMs: 420, noise: 22, blunderChance: 0.015, topPool: 2 },
-  5: { name: 'Mestre', elo: '~1650', depth: 3, timeMs: 750, noise: 6, blunderChance: 0, topPool: 1 },
-  6: { name: 'Grão-Mestre', elo: '~1950', depth: 4, timeMs: 1400, noise: 0, blunderChance: 0, topPool: 1 },
+  1: { name: 'Aprendiz', elo: '~450', depth: 1, timeMs: 60, maxQ: 0, noise: 240, blunderChance: 0.34, topPool: 7 },
+  2: { name: 'Casual', elo: '~700', depth: 1, timeMs: 80, maxQ: 1, noise: 130, blunderChance: 0.16, topPool: 4 },
+  3: { name: 'Clube', elo: '~1000', depth: 2, timeMs: 140, maxQ: 2, noise: 65, blunderChance: 0.06, topPool: 3 },
+  4: { name: 'Estrategista', elo: '~1300', depth: 3, timeMs: 240, maxQ: 2, noise: 22, blunderChance: 0.015, topPool: 2 },
+  5: { name: 'Mestre', elo: '~1650', depth: 3, timeMs: 420, maxQ: 3, noise: 6, blunderChance: 0, topPool: 1 },
+  6: { name: 'Grão-Mestre', elo: '~1950', depth: 4, timeMs: 750, maxQ: 3, noise: 0, blunderChance: 0, topPool: 1 },
 };
+
+const FILES = 'abcdefgh';
+const CASTLE_FLAGS = 32 | 64; // chess.js 1.3.1 KSIDE_CASTLE | QSIDE_CASTLE
+
+function sqToAlg(sq) {
+  return typeof sq === 'string' ? sq : FILES[sq & 15] + String(8 - (sq >> 4));
+}
+
+function hasFastInternals(chess) {
+  return typeof chess._moves === 'function'
+    && typeof chess._makeMove === 'function'
+    && typeof chess._undoMove === 'function';
+}
+
+function genMoves(chess, fast) {
+  return fast ? chess._moves({ legal: true }) : chess.moves({ verbose: true });
+}
+
+function pushMove(chess, m, fast) {
+  if (fast) chess._makeMove(m);
+  else chess.move(m);
+}
+
+function popMove(chess, fast) {
+  if (fast) chess._undoMove();
+  else chess.undo();
+}
+
+function formatPublicMove(chess, m, rootMoves, fast) {
+  if (!fast) return { from: m.from, to: m.to, promotion: m.promotion, san: m.san };
+  const san = typeof chess._moveToSan === 'function' ? chess._moveToSan(m, rootMoves) : undefined;
+  return {
+    from: sqToAlg(m.from),
+    to: sqToAlg(m.to),
+    promotion: m.promotion || undefined,
+    san: san || `${sqToAlg(m.from)}${sqToAlg(m.to)}`,
+  };
+}
 
 function evaluate(chess) {
   const board = chess.board();
@@ -132,48 +170,58 @@ function evaluate(chess) {
   return chess.turn() === 'w' ? score : -score;
 }
 
+function moveOrderScore(m) {
+  let s = 0;
+  if (m.captured) s += 10 * VAL[m.captured] - VAL[m.piece];
+  if (m.promotion) s += VAL[m.promotion];
+  if (typeof m.flags === 'number') {
+    if (m.flags & CASTLE_FLAGS) s += 35;
+  } else if (m.san === 'O-O' || m.san === 'O-O-O') {
+    s += 35;
+  }
+  return s;
+}
+
 function orderMoves(moves) {
-  return moves.sort((a, b) => {
-    const scoreOf = (m) => {
-      let s = 0;
-      if (m.captured) s += 10 * VAL[m.captured] - VAL[m.piece];
-      if (m.promotion) s += VAL[m.promotion];
-      if (m.san && m.san.includes('+')) s += 45;
-      if (m.san === 'O-O' || m.san === 'O-O-O') s += 35;
-      return s;
-    };
-    return scoreOf(b) - scoreOf(a);
-  });
+  return moves.sort((a, b) => moveOrderScore(b) - moveOrderScore(a));
 }
 
 let deadline = 0;
 let aborted = false;
-let nodes = 0;
+let maxQuiesce = 2;
 
-function checkTime() {
-  nodes++;
-  if ((nodes & 255) === 0 && performance.now() > deadline) {
+function isTimeUp() {
+  if (aborted) return true;
+  if (performance.now() > deadline) {
     aborted = true;
+    return true;
   }
+  return false;
 }
 
-function quiescence(chess, alpha, beta, qDepth) {
-  checkTime();
-  if (aborted) return 0;
+function quiescence(chess, alpha, beta, qDepth, fast) {
+  if (isTimeUp()) return 0;
 
   const standPat = evaluate(chess);
   if (standPat >= beta) return beta;
   if (standPat > alpha) alpha = standPat;
-  if (qDepth >= 4) return alpha;
+  if (qDepth >= maxQuiesce) return alpha;
 
-  const captures = orderMoves(
-    chess.moves({ verbose: true }).filter((m) => m.captured || m.promotion)
-  );
+  const all = genMoves(chess, fast);
+  if (all.length === 0) {
+    return chess.inCheck() ? -30000 : 0;
+  }
+  const captures = [];
+  for (let i = 0; i < all.length; i++) {
+    if (all[i].captured || all[i].promotion) captures.push(all[i]);
+  }
+  if (captures.length === 0) return alpha;
+  orderMoves(captures);
 
-  for (const m of captures) {
-    chess.move(m);
-    const score = -quiescence(chess, -beta, -alpha, qDepth + 1);
-    chess.undo();
+  for (let i = 0; i < captures.length; i++) {
+    pushMove(chess, captures[i], fast);
+    const score = -quiescence(chess, -beta, -alpha, qDepth + 1, fast);
+    popMove(chess, fast);
     if (aborted) return 0;
     if (score >= beta) return beta;
     if (score > alpha) alpha = score;
@@ -181,24 +229,24 @@ function quiescence(chess, alpha, beta, qDepth) {
   return alpha;
 }
 
-function negamax(chess, depth, alpha, beta, ply) {
-  checkTime();
-  if (aborted) return 0;
+function negamax(chess, depth, alpha, beta, ply, fast) {
+  if (isTimeUp()) return 0;
 
-  if (chess.isDraw()) return 0;
-  const moves = chess.moves({ verbose: true });
+  if (chess.isInsufficientMaterial()) return 0;
+  if (depth <= 0) {
+    return quiescence(chess, alpha, beta, 0, fast);
+  }
+
+  const moves = genMoves(chess, fast);
   if (moves.length === 0) {
     return chess.inCheck() ? -30000 + ply : 0;
   }
-  if (depth <= 0) {
-    return quiescence(chess, alpha, beta, 0);
-  }
 
   orderMoves(moves);
-  for (const m of moves) {
-    chess.move(m);
-    const score = -negamax(chess, depth - 1, -beta, -alpha, ply + 1);
-    chess.undo();
+  for (let i = 0; i < moves.length; i++) {
+    pushMove(chess, moves[i], fast);
+    const score = -negamax(chess, depth - 1, -beta, -alpha, ply + 1, fast);
+    popMove(chess, fast);
     if (aborted) return 0;
     if (score >= beta) return beta;
     if (score > alpha) alpha = score;
@@ -206,15 +254,19 @@ function negamax(chess, depth, alpha, beta, ply) {
   return alpha;
 }
 
-function scoreRootMoves(fen, maxDepth, timeMs) {
+function scoreRootMoves(fen, maxDepth, timeMs, qLimit = 2) {
   const chess = new Chess(fen);
-  const moves = orderMoves(chess.moves({ verbose: true }));
-  if (moves.length === 0) return [];
-  if (moves.length === 1) return [{ move: moves[0], score: 0 }];
+  const fast = hasFastInternals(chess);
+  const rawMoves = genMoves(chess, fast);
+  if (rawMoves.length === 0) return [];
+  const moves = orderMoves(rawMoves.slice());
+  if (moves.length === 1) {
+    return [{ move: formatPublicMove(chess, moves[0], rawMoves, fast), score: 0 }];
+  }
 
   deadline = performance.now() + timeMs;
   aborted = false;
-  nodes = 0;
+  maxQuiesce = qLimit;
 
   let bestScored = moves.map((move) => ({ move, score: 0 }));
 
@@ -223,10 +275,11 @@ function scoreRootMoves(fen, maxDepth, timeMs) {
     let alpha = -40000;
     const beta = 40000;
 
-    for (const entry of bestScored) {
-      chess.move(entry.move);
-      const score = -negamax(chess, d - 1, -beta, -alpha, 1);
-      chess.undo();
+    for (let i = 0; i < bestScored.length; i++) {
+      const entry = bestScored[i];
+      pushMove(chess, entry.move, fast);
+      const score = -negamax(chess, d - 1, -beta, -alpha, 1, fast);
+      popMove(chess, fast);
       if (aborted) break;
       current.push({ move: entry.move, score });
       if (score > alpha && d >= 3) {
@@ -243,12 +296,15 @@ function scoreRootMoves(fen, maxDepth, timeMs) {
       break;
     }
   }
-  return bestScored;
+  return bestScored.map((s) => ({
+    move: formatPublicMove(chess, s.move, rawMoves, fast),
+    score: s.score,
+  }));
 }
 
 function pickMoveForLevel(fen, level) {
   const preset = DIFFICULTY_PRESETS[level] || DIFFICULTY_PRESETS[3];
-  const scored = scoreRootMoves(fen, preset.depth, preset.timeMs);
+  const scored = scoreRootMoves(fen, preset.depth, preset.timeMs, preset.maxQ);
   if (scored.length === 0) return null;
   if (scored.length === 1) return scored[0];
 

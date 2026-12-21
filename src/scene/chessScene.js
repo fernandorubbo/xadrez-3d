@@ -82,6 +82,7 @@ export class ChessScene {
     this._slowFrameStreak = 0;
     this._lastFrameMs = 0;
     this._lastRenderMs = 0;
+    this._aiThinking = false;
     this._pickBox = new THREE.Box3();
     this._pickHit = new THREE.Vector3();
     this.advantage = 0;
@@ -167,6 +168,10 @@ export class ChessScene {
     const w = Math.max(1, this.container.clientWidth);
     const h = Math.max(1, this.container.clientHeight);
     this.renderer.setSize(w, h);
+  }
+
+  setAIThinking(thinking) {
+    this._aiThinking = Boolean(thinking);
   }
 
   setResolutionScale(scale) {
@@ -1499,8 +1504,9 @@ export class ChessScene {
     }
     this._lastFrameMs = nowMs;
 
-    // Gentle ~30 FPS cap in Low mode to keep older CPUs/integrated GPUs cool and responsive
-    if (this.resolvedQuality === 'low' && nowMs - this._lastRenderMs < 32) {
+    // Gentle FPS cap in Low mode (~30 FPS idle, ~4 FPS briefly while AI worker thinks so it gets CPU)
+    const minFrameMs = this._aiThinking ? 250 : 32;
+    if (this.resolvedQuality === 'low' && nowMs - this._lastRenderMs < minFrameMs) {
       return;
     }
     this._lastRenderMs = nowMs;

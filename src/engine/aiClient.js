@@ -42,19 +42,32 @@ export class AIClient {
     this._initWorker();
   }
 
-  _request(payload) {
+  _request(payload, timeoutMs = 0) {
     return new Promise((resolve, reject) => {
       const id = this.nextId++;
-      this.pending.set(id, { resolve, reject });
+      let timer = null;
+      if (timeoutMs > 0) {
+        timer = window.setTimeout(() => {
+          if (!this.pending.has(id)) return;
+          this.pending.delete(id);
+          this._initWorker();
+          resolve({ timedOut: true, move: null, candidates: [] });
+        }, timeoutMs);
+      }
+      this.pending.set(id, {
+        resolve: (v) => { if (timer) clearTimeout(timer); resolve(v); },
+        reject: (e) => { if (timer) clearTimeout(timer); reject(e); },
+      });
       this.worker.postMessage({ id, ...payload });
     });
   }
 
   async getBestMove(fen, level) {
-    return this._request({ type: 'bestMove', fen, level });
+    const capMs = Math.max(1800, Number(level || 2) * 650);
+    return this._request({ type: 'bestMove', fen, level }, capMs);
   }
 
-  async analyze(fen, { topN = 3, depth = 3, timeMs = 520 } = {}) {
-    return this._request({ type: 'analyze', fen, topN, depth, timeMs });
+  async analyze(fen, { topN = 3, depth = 3, timeMs = 420 } = {}) {
+    return this._request({ type: 'analyze', fen, topN, depth, timeMs }, Math.max(1800, timeMs * 3));
   }
 }
