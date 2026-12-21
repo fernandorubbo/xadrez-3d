@@ -33,6 +33,8 @@ function sanitizePrefs(raw) {
     visualAid: ['immersive', 'subtle', 'high'].includes(s.visualAid) ? s.visualAid : 'subtle',
     pieceStyle: ['3d', 'standee'].includes(s.pieceStyle) ? s.pieceStyle : '3d',
     qualityMode: ['auto', 'low', 'high'].includes(s.qualityMode) ? s.qualityMode : 'auto',
+    showEnvironment: s.showEnvironment !== undefined ? Boolean(s.showEnvironment) : true,
+    resolutionScale: ['auto', '1', '0.75', '0.55'].includes(String(s.resolutionScale)) ? String(s.resolutionScale) : 'auto',
     coachWarnings: s.coachWarnings !== undefined ? Boolean(s.coachWarnings) : true,
     muted: Boolean(s.muted),
     masterVol: clamp01(s.masterVol, 0.72),
@@ -109,12 +111,16 @@ class XadrezApp {
 
     this.scene = new ChessScene(this.dom.canvasContainer, this.dom.glyphLayer, {
       sound: this.sound,
+      initialQuality: this.prefs.qualityMode,
       onSquareClick: (sq) => this.handleSquareClick(sq),
       onHoverPiece: (info) => this.handleHoverPiece(info),
+      onQualityChange: () => { if (this.scene) this._renderSettingsUI(); },
     });
     this.scene.setSpeedMode(this.prefs.speedMode);
     this.scene.setVisualAid(this.prefs.visualAid);
+    this.scene.setEnvironmentVisible(this.prefs.showEnvironment);
     this.scene.setPieceStyle(this.prefs.pieceStyle);
+    this.scene.setResolutionScale(this.prefs.resolutionScale);
     this.scene.setQuality(this.prefs.qualityMode);
 
     this._bindUI();
@@ -159,7 +165,9 @@ class XadrezApp {
         this.sound.setVolumes({ muted: this.prefs.muted, master: this.prefs.masterVol, sfx: this.prefs.sfxVol, ambient: this.prefs.ambientVol });
         this.scene.setSpeedMode(this.prefs.speedMode);
         this.scene.setVisualAid(this.prefs.visualAid);
+        this.scene.setEnvironmentVisible(this.prefs.showEnvironment);
         this.scene.setPieceStyle(this.prefs.pieceStyle);
+        this.scene.setResolutionScale(this.prefs.resolutionScale);
         this.scene.setQuality(this.prefs.qualityMode);
         this._applyThemeCSS();
         this.scene.setTheme(this.theme, this.chess.board());
@@ -229,8 +237,10 @@ class XadrezApp {
       segSpeed: $('seg-speed'),
       segAid: $('seg-aid'),
       themeOptionsContainer: $('theme-options-container'),
+      segEnvironment: $('seg-environment'),
       segStyle: $('seg-style'),
       segQuality: $('seg-quality'),
+      segResolution: $('seg-resolution'),
       qualityHint: $('quality-hint'),
       chkCoachWarn: $('chk-coach-warn'),
       volMaster: $('vol-master'),
@@ -347,6 +357,12 @@ class XadrezApp {
       savePrefs(this.prefs);
     });
 
+    this._bindSegmented(this.dom.segEnvironment, (val) => {
+      this.prefs.showEnvironment = val === 'on';
+      this.scene.setEnvironmentVisible(this.prefs.showEnvironment);
+      savePrefs(this.prefs);
+    });
+
     this._bindSegmented(this.dom.segStyle, (val) => {
       this.prefs.pieceStyle = val;
       this.scene.setPieceStyle(val);
@@ -356,6 +372,13 @@ class XadrezApp {
     this._bindSegmented(this.dom.segQuality, (val) => {
       this.prefs.qualityMode = val;
       this.scene.setQuality(val);
+      savePrefs(this.prefs);
+      this._renderSettingsUI();
+    });
+
+    this._bindSegmented(this.dom.segResolution, (val) => {
+      this.prefs.resolutionScale = val;
+      this.scene.setResolutionScale(val);
       savePrefs(this.prefs);
       this._renderSettingsUI();
     });
@@ -415,10 +438,18 @@ class XadrezApp {
     this._setSegmentedValue(this.dom.segSpeed, this.prefs.speedMode);
     this._setSegmentedValue(this.dom.segAid, this.prefs.visualAid);
     this._renderThemeOptionsUI();
+    this._setSegmentedValue(this.dom.segEnvironment, this.prefs.showEnvironment ? 'on' : 'off');
     this._setSegmentedValue(this.dom.segStyle, this.prefs.pieceStyle);
     this._setSegmentedValue(this.dom.segQuality, this.prefs.qualityMode);
+    this._setSegmentedValue(this.dom.segResolution, this.prefs.resolutionScale);
     if (this.dom.qualityHint) {
-      const modeLabel = this.scene.resolvedQuality === 'low' ? 'Leve (otimizado sem GPU)' : 'Alta (sombras e partículas)';
+      const pct = Math.round((this.scene.resolvedPixelRatio || 1) * 100);
+      const reason = this.scene.qualityMode === 'auto' && this.scene.resolvedQuality === 'low'
+        ? (this.scene._isSoftwareGPU ? ' · sem GPU detectada' : this.scene._isWeakGPU ? ' · GPU integrada detectada' : ' · ajustado pelo FPS')
+        : '';
+      const modeLabel = this.scene.resolvedQuality === 'low'
+        ? `Leve${reason} · resolução ${pct}%`
+        : `Alta · sombras e desfoque · resolução ${pct}%`;
       this.dom.qualityHint.textContent = `Ativo agora: ${modeLabel}.`;
     }
     this.dom.chkCoachWarn.checked = this.prefs.coachWarnings;

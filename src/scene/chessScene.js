@@ -3,7 +3,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { createEnvironment, squareToWorld, worldToSquare } from './environments.js';
 import { createPieceMesh, preloadThemeCutouts, preloadThemeModels } from './pieceFactory.js';
 import { EffectsManager, easeInOutCubic, easeOutCubic, resetPiecePose, runTween, shortestAngleDelta } from './animations.js';
-import { PIECE_GLYPHS } from '../themes/index.js';
+import { PIECE_GLYPHS, PIECE_HEIGHTS } from '../themes/index.js';
 
 const SPEED_CONFIG = {
   cinematic: { moveMult: 1.15, attackMult: 1.55, dynamicCamera: true },
@@ -48,11 +48,12 @@ function getAnchorWorld(obj, fallbackVec, out = new THREE.Vector3()) {
 }
 
 export class ChessScene {
-  constructor(container, glyphLayer, { onSquareClick, onHoverPiece, sound }) {
+  constructor(container, glyphLayer, { onSquareClick, onHoverPiece, onQualityChange, sound, initialQuality = 'auto' }) {
     this.container = container;
     this.glyphLayer = glyphLayer;
     this.onSquareClick = onSquareClick;
     this.onHoverPiece = onHoverPiece;
+    this.onQualityChange = onQualityChange;
     this.sound = sound;
 
     this.theme = null;
@@ -69,9 +70,20 @@ export class ChessScene {
     this.speedMode = 'cinematic';
     this.visualAid = 'subtle'; // 'immersive' | 'subtle' | 'high'
     this.pieceStyle = '3d'; // '3d' (full-3D textured GLB statues) | 'standee' (2.5D ultra-light cutouts)
-    this.qualityMode = 'auto'; // 'auto' | 'low' | 'high'
+    this.qualityMode = ['auto', 'low', 'high'].includes(initialQuality) ? initialQuality : 'auto';
     this.resolvedQuality = 'high';
+    this.showEnvironment = true;
+    this.resolutionScale = 'auto'; // 'auto' | '1' | '0.75' | '0.55'
+    this.resolvedPixelRatio = 1;
     this.gpuRendererName = '';
+    this._isSoftwareGPU = false;
+    this._isWeakGPU = false;
+    this._autoDemotedLow = false;
+    this._slowFrameStreak = 0;
+    this._lastFrameMs = 0;
+    this._lastRenderMs = 0;
+    this._pickBox = new THREE.Box3();
+    this._pickHit = new THREE.Vector3();
     this.advantage = 0;
 
     this._cameraAnimCancel = null;
@@ -90,9 +102,24 @@ export class ChessScene {
     this._animate();
   }
 
-  _initRenderer() {
+  _probeMajorPerformanceCaveat() {
     try {
-      this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'default' });
+      const c = document.createElement('canvas');
+      const gl = c.getContext('webgl2', { failIfMajorPerformanceCaveat: true })
+        || c.getContext('webgl', { failIfMajorPerformanceCaveat: true });
+      if (!gl) return true;
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
+  _initRenderer() {
+    this._hasMajorCaveat = this._probeMajorPerformanceCaveat();
+    const useAA = this.qualityMode === 'high' || (this.qualityMode === 'auto' && !this._hasMajorCaveat);
+    try {
+      this.renderer = new THREE.WebGLRenderer({ antialias: useAA, powerPreference: 'default' });
     } catch (err) {
       const box = document.createElement('div');
       box.style.cssText = 'position:fixed;inset:0;display:grid;place-items:center;padding:24px;text-align:center;background:#0e1017;color:#f4efe4;font-family:sans-serif;z-index:50;';
@@ -116,24 +143,73 @@ export class ChessScene {
     } catch {
       this.gpuRendererName = '';
     }
-    const isSoftware = /swiftshader|llvmpipe|software|microsoft basic|lavapipe|subzero/i.test(this.gpuRendererName);
-    this._isSoftwareGPU = isSoftware;
+    const name = this.gpuRendererName;
+    this._isSoftwareGPU = Boolean(this._hasMajorCaveat)
+      || /swiftshader|llvmpipe|software|microsoft basic|lavapipe|subzero|virtualbox|vmware/i.test(name);
+    this._isWeakGPU = /intel\(r\)\s*(hd|uhd|gma|graphics)|radeon\s*(hd|r[2-5]\b)|geforce\s*(gt\s*[1-6]\d\d|[89]\d\d\d)/i.test(name);
     this.setQuality(this.qualityMode);
+  }
+
+  _computePixelRatio(low) {
+    if (this.resolutionScale === '1') return 1;
+    if (this.resolutionScale === '0.75') return 0.75;
+    if (this.resolutionScale === '0.55') return 0.55;
+    // 'auto': full sharpness in High (up to 2x HiDPI), reduced automatically in Low / software GPU
+    if (!low) return Math.min(window.devicePixelRatio || 1, 2);
+    return this._isSoftwareGPU ? 0.6 : 0.75;
+  }
+
+  _applyRenderScale() {
+    if (!this.renderer) return;
+    const pr = this._computePixelRatio(this.resolvedQuality === 'low');
+    this.resolvedPixelRatio = pr;
+    this.renderer.setPixelRatio(pr);
+    const w = Math.max(1, this.container.clientWidth);
+    const h = Math.max(1, this.container.clientHeight);
+    this.renderer.setSize(w, h);
+  }
+
+  setResolutionScale(scale) {
+    this.resolutionScale = ['auto', '1', '0.75', '0.55'].includes(String(scale)) ? String(scale) : 'auto';
+    this._applyRenderScale();
+  }
+
+  setEnvironmentVisible(visible) {
+    this.showEnvironment = Boolean(visible);
+    this.env?.setEnvironmentVisible(this.showEnvironment);
+    if (this.env?.root && this.resolvedQuality === 'low') {
+      this.env.root.traverse((obj) => {
+        if (obj.isPointLight) obj.visible = false;
+      });
+    }
+    if (this.scene && this.theme) {
+      const envCfg = this.theme.environment;
+      this.scene.fog = this.showEnvironment ? new THREE.FogExp2(envCfg.fogColor, envCfg.fogDensity) : null;
+      this.scene.background = new THREE.Color(envCfg.background);
+    }
   }
 
   setQuality(mode) {
     this.qualityMode = ['auto', 'low', 'high'].includes(mode) ? mode : 'auto';
-    const low = this.qualityMode === 'low' || (this.qualityMode === 'auto' && this._isSoftwareGPU);
+    if (this.qualityMode === 'high') {
+      this._autoDemotedLow = false;
+      this._slowFrameStreak = 0;
+    }
+    const low = this.qualityMode === 'low'
+      || (this.qualityMode === 'auto' && (this._isSoftwareGPU || this._isWeakGPU || this._autoDemotedLow));
+    const prev = this.resolvedQuality;
     this.resolvedQuality = low ? 'low' : 'high';
+    if (typeof document !== 'undefined' && document.body) {
+      document.body.classList.toggle('perf-low', low);
+    }
     this.effects?.setLowQuality(low);
     if (!this.renderer) return;
-    this.renderer.setPixelRatio(low ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+    this._applyRenderScale();
     this.renderer.shadowMap.enabled = !low;
     this.renderer.shadowMap.needsUpdate = true;
     if (this.keyLight) {
       this.keyLight.castShadow = !low;
     }
-    // In low/no-GPU mode, toggle off expensive dynamic point lights (keep lightweight ambient particles!)
     if (this.env?.root) {
       this.env.root.traverse((obj) => {
         if (obj.isPointLight) obj.visible = !low;
@@ -142,12 +218,15 @@ export class ChessScene {
     if (this.ambient && this.theme) {
       this.ambient.intensity = this.theme.environment.ambientIntensity * (low ? 1.25 : 1.0);
     }
-    if (this.scene) {
+    if (this.scene && prev !== this.resolvedQuality) {
       this.scene.traverse((obj) => {
         if (obj.isMesh && obj.material) {
           obj.material.needsUpdate = true;
         }
       });
+    }
+    if (this.scene && prev !== this.resolvedQuality) {
+      this.onQualityChange?.(this.resolvedQuality);
     }
   }
 
@@ -268,7 +347,7 @@ export class ChessScene {
     this.theme = theme;
     const envCfg = theme.environment;
     this.scene.background = new THREE.Color(envCfg.background);
-    this.scene.fog = new THREE.FogExp2(envCfg.fogColor, envCfg.fogDensity);
+    this.scene.fog = this.showEnvironment ? new THREE.FogExp2(envCfg.fogColor, envCfg.fogDensity) : null;
 
     this.ambient.color.setHex(envCfg.ambientColor);
     this.ambient.intensity = envCfg.ambientIntensity;
@@ -283,7 +362,7 @@ export class ChessScene {
     if (this.env) {
       this.scene.remove(this.env.root);
     }
-    this.env = createEnvironment(theme);
+    this.env = createEnvironment(theme, { showEnvironment: this.showEnvironment });
     this.scene.add(this.env.root);
     this.setQuality(this.qualityMode);
 
@@ -1284,15 +1363,25 @@ export class ChessScene {
     this.pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
     this.raycaster.setFromCamera(this.pointer, this.camera);
 
-    // Check piece hits first for intuitive clicking on tall crowns
-    const pieceRoots = Array.from(this.pieces.values());
-    const pieceHits = this.raycaster.intersectObjects(pieceRoots, true);
-    if (pieceHits.length > 0) {
-      const pid = pieceHits[0].object.userData.pieceId;
-      for (const [sq, mesh] of this.pieces.entries()) {
-        if (mesh.userData.pieceId === pid) return sq;
+    // Fast AABB picking against each piece's bounding volume (avoids CPU skinning 180k+ triangles on pointermove!)
+    let bestSq = null;
+    let bestDistSq = Infinity;
+    const camPos = this.camera.position;
+    for (const [sq, mesh] of this.pieces.entries()) {
+      const h = (PIECE_HEIGHTS[mesh.userData.type] || 1.0) * 0.85;
+      const half = mesh.userData.type === 'p' ? 0.28 : 0.34;
+      const p = mesh.position;
+      this._pickBox.min.set(p.x - half, p.y, p.z - half);
+      this._pickBox.max.set(p.x + half, p.y + h, p.z + half);
+      if (this.raycaster.ray.intersectBox(this._pickBox, this._pickHit)) {
+        const dSq = camPos.distanceToSquared(this._pickHit);
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          bestSq = sq;
+        }
       }
     }
+    if (bestSq) return bestSq;
 
     // Fallback to exact board plane y = 0
     const pt = new THREE.Vector3();
@@ -1389,7 +1478,32 @@ export class ChessScene {
   _animate() {
     if (this._disposed) return;
     requestAnimationFrame(() => this._animate());
-    if (document.hidden) return;
+    if (document.hidden) {
+      this._lastFrameMs = 0;
+      return;
+    }
+
+    const nowMs = performance.now();
+    // Adaptive fallback in 'auto' mode: if frames stay slower than ~15 FPS for 20 consecutive frames, switch to Low
+    if (this._lastFrameMs > 0 && this.qualityMode === 'auto' && this.resolvedQuality === 'high' && !this._autoDemotedLow) {
+      const frameMs = nowMs - this._lastFrameMs;
+      if (frameMs > 65 && frameMs < 250) {
+        this._slowFrameStreak++;
+        if (this._slowFrameStreak >= 20) {
+          this._autoDemotedLow = true;
+          this.setQuality('auto');
+        }
+      } else if (frameMs <= 50) {
+        this._slowFrameStreak = 0;
+      }
+    }
+    this._lastFrameMs = nowMs;
+
+    // Gentle ~30 FPS cap in Low mode to keep older CPUs/integrated GPUs cool and responsive
+    if (this.resolvedQuality === 'low' && nowMs - this._lastRenderMs < 32) {
+      return;
+    }
+    this._lastRenderMs = nowMs;
 
     const dt = Math.min(0.05, this.clock.getDelta());
     const time = this.clock.elapsedTime;

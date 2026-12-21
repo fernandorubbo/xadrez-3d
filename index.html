@@ -144,22 +144,42 @@
         <div id="theme-options-container" hidden></div>
 
         <section class="setting-group">
+          <label class="setting-label">Cenário ao redor</label>
+          <div class="segmented" id="seg-environment">
+            <button type="button" data-value="on">Completo</button>
+            <button type="button" data-value="off">Só o tabuleiro</button>
+          </div>
+          <p class="setting-hint">“Só o tabuleiro” esconde velas, braseiros, partículas e o fundo 360° — ótimo para deixar o jogo mais rápido em PCs antigos. Salvo apenas neste computador.</p>
+        </section>
+
+        <section class="setting-group">
           <label class="setting-label">Estilo das peças</label>
           <div class="segmented" id="seg-style">
             <button type="button" data-value="3d">3D Completo</button>
             <button type="button" data-value="standee">2.5D Ultraleve</button>
           </div>
-          <p class="setting-hint">3D Completo carrega estátuas volumétricas 360° em GLB pintadas em 1024px com articulação (~5,4–5,6 MB por tema). Use 2.5D Ultraleve se o PC for muito antigo e sem GPU.</p>
+          <p class="setting-hint">3D Completo carrega estátuas volumétricas 360° (~5,4–6,4 MB por tema). Use 2.5D Ultraleve se o PC for muito antigo e sem GPU.</p>
         </section>
 
         <section class="setting-group">
           <label class="setting-label">Qualidade gráfica</label>
           <div class="segmented" id="seg-quality">
             <button type="button" data-value="auto">Automática</button>
-            <button type="button" data-value="low">Leve (sem GPU)</button>
+            <button type="button" data-value="low">Leve</button>
             <button type="button" data-value="high">Alta</button>
           </div>
           <p id="quality-hint" class="setting-hint">Detecta automaticamente PCs antigos/sem GPU para manter o jogo fluido.</p>
+        </section>
+
+        <section class="setting-group">
+          <label class="setting-label">Resolução 3D</label>
+          <div class="segmented" id="seg-resolution">
+            <button type="button" data-value="auto">Auto</button>
+            <button type="button" data-value="1">100%</button>
+            <button type="button" data-value="0.75">75%</button>
+            <button type="button" data-value="0.55">55%</button>
+          </div>
+          <p class="setting-hint">Reduz a resolução interna do 3D para ganhar velocidade (em Auto, reduz sozinho no modo Leve/sem GPU e mantém nitidez máxima no modo Alta).</p>
         </section>
 
         <section class="setting-group">

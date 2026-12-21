@@ -630,7 +630,7 @@ function buildPelennorHorizon(group) {
   };
 }
 
-export function createEnvironment(theme) {
+export function createEnvironment(theme, { showEnvironment = true } = {}) {
   const root = new THREE.Group();
   root.name = `env-${theme.id}`;
 
@@ -638,24 +638,47 @@ export function createEnvironment(theme) {
   root.add(boardGroup);
 
   const worldGroup = new THREE.Group();
-  const envType = theme.environment.type;
-  const updateWorld = envType === 'split-horizon'
-    ? buildSplitHorizon(worldGroup)
-    : envType === 'pelennor-horizon'
-      ? buildPelennorHorizon(worldGroup)
-      : buildGothicChamber(worldGroup);
+  worldGroup.name = 'env-world';
   root.add(worldGroup);
+
+  let worldBuilt = false;
+  let updateWorld = null;
+  let envVisible = Boolean(showEnvironment);
+
+  const ensureWorld = () => {
+    if (worldBuilt) return;
+    worldBuilt = true;
+    const envType = theme.environment.type;
+    updateWorld = envType === 'split-horizon'
+      ? buildSplitHorizon(worldGroup)
+      : envType === 'pelennor-horizon'
+        ? buildPelennorHorizon(worldGroup)
+        : buildGothicChamber(worldGroup);
+  };
+
+  const setEnvironmentVisible = (visible) => {
+    envVisible = Boolean(visible);
+    if (envVisible) ensureWorld();
+    worldGroup.visible = envVisible;
+    for (const b of cornerFlames) {
+      b.group.visible = envVisible;
+    }
+  };
+
+  setEnvironmentVisible(envVisible);
 
   return {
     root,
     tileMeshes,
+    setEnvironmentVisible,
     update: (time, dt, state) => {
+      if (!envVisible) return;
       for (const b of cornerFlames) {
         const flick = 0.88 + Math.sin(time * 8.1 + b.phase) * 0.1;
         b.flame.scale.set(1, flick, 1);
         b.sprite.scale.set(1.35 * b.scale * flick, 1.55 * b.scale * flick, 1);
       }
-      updateWorld(time, dt, state);
+      updateWorld?.(time, dt, state);
     },
   };
 }

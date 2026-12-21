@@ -36,7 +36,9 @@ Não precisa instalar Git, Node.js nem Python no computador do seu pai — só W
 
 - **3D Completo (padrão):** usa estátuas volumétricas 360° em `.glb` pintadas à mão (geradas por IA via TRELLIS multi-view) e otimizadas no Blender (malhas decimadas respeitando costuras UV, geometrias/texturas compartilhadas entre peças iguais, rig esquelético de 3–6 ossos e texturas JPEG 1024x1024 — ~5,4–5,6 MB por tema).
 - **2.5D Ultraleve (opcional):** em **Configurações → Estilo das peças**, você pode alternar para recortes frente e verso em WebP (~740–776 KB por tema inteiro) caso o computador seja muito antigo e sem GPU.
-- O jogo também detecta automaticamente renderizadores por software (sem GPU dedicada) e ativa o modo **Leve** (escala 1x, sombras dinâmicas substituídas por discos de contato sob as peças, luzes pontuais extras desativadas). Também pode ser alternado manualmente em **Configurações → Qualidade gráfica**.
+- **Cenário ao redor (`Completo` / `Só o tabuleiro`):** em **Configurações → Cenário ao redor**, esconde velas, braseiros, colunas, partículas e o fundo panorâmico 360° (sem nem carregar as texturas do cenário) para máxima fluidez em PCs antigos.
+- **Resolução 3D (`Auto` / `100%` / `75%` / `55%`):** reduz a resolução interna do canvas 3D para aliviar GPUs integradas ou renderização por software. Em **Auto**, reduz automaticamente no modo **Leve** e mantém nitidez máxima (até 2x) no modo **Alta**.
+- **Qualidade gráfica (`Automática` / `Leve` / `Alta`):** detecta automaticamente renderização por software, GPUs integradas antigas ou queda sustentada de FPS e ativa o modo **Leve** (sem sombras dinâmicas, sem luzes pontuais extras, sem `backdrop-filter` na interface e limite suave de ~30 FPS). Todas as opções ficam salvas apenas no computador local, permitindo manter **Alta** em PCs mais potentes.
 
 ## Temas incluídos (v2.2)
 
