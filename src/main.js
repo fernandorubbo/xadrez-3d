@@ -1,4 +1,5 @@
 import { Chess } from 'chess.js';
+import pkg from '../package.json';
 import {
   DEFAULT_THEME_ID,
   PIECE_GLYPHS,
@@ -451,7 +452,7 @@ class XadrezApp {
       const modeLabel = this.scene.resolvedQuality === 'low'
         ? `Leve${reason} · resolução ${pct}%`
         : `Alta · sombras e desfoque · resolução ${pct}%`;
-      this.dom.qualityHint.textContent = `Ativo agora: ${modeLabel}.`;
+      this.dom.qualityHint.textContent = `Ativo agora: ${modeLabel} · v${pkg.version}.`;
     }
     this.dom.chkCoachWarn.checked = this.prefs.coachWarnings;
     this.dom.volMaster.value = String(this.prefs.masterVol);
@@ -684,6 +685,7 @@ class XadrezApp {
     this.ai.cancelAll();
     this.awaitingCoachDecision = false;
     this.aiThinking = false;
+    this.scene.setAIThinking(false);
     this.busy = false;
     this.chess = new Chess();
     this.uciHistory = [];
@@ -709,6 +711,7 @@ class XadrezApp {
     this.ai.cancelAll();
     this.awaitingCoachDecision = false;
     this.aiThinking = false;
+    this.scene.setAIThinking(false);
     this.busy = false;
     this.activeLesson = lesson;
     this.lessonSolved = false;
@@ -834,10 +837,15 @@ class XadrezApp {
   async _executeMove(moveInput, isHuman) {
     const token = this._gameToken;
     const fenBefore = this.chess.fen();
-    const move = this.chess.move(moveInput);
+    let move = null;
+    try {
+      move = this.chess.move(moveInput);
+    } catch {
+      move = null;
+    }
     if (!move) {
-      this.sound.playIllegal();
-      return;
+      if (isHuman) this.sound.playIllegal();
+      return false;
     }
 
     // Lesson check
@@ -865,18 +873,25 @@ class XadrezApp {
     this.dom.btnUndo.disabled = true;
     this.dom.btnHint.disabled = true;
     this.dom.hoverPill.hidden = true;
+    this._updateHUD();
 
     const isCheckmate = this.chess.isCheckmate();
     const isCheck = this.chess.inCheck();
 
-    await this.scene.animateMove(move, {
-      isCheck,
-      isCheckmate,
-      nextBoard: this.chess.board(),
-    });
+    try {
+      await this.scene.animateMove(move, {
+        isCheck,
+        isCheckmate,
+        nextBoard: this.chess.board(),
+      });
+    } catch (err) {
+      console.error('Move animation failed:', err);
+      if (token === this._gameToken) this.scene.syncBoard(this.chess.board());
+    } finally {
+      if (token === this._gameToken) this.busy = false;
+    }
 
-    if (token !== this._gameToken) return;
-    this.busy = false;
+    if (token !== this._gameToken) return true;
     this._syncMarkers(move);
     this._updateHUD();
 
@@ -954,10 +969,17 @@ class XadrezApp {
       // Also remind PvP when hint/fen changes
       void fenBefore;
     }
+    return true;
+  }
+
+  _pickFallbackMove() {
+    const legal = this.chess.moves({ verbose: true });
+    if (legal.length === 0) return null;
+    return legal.find((m) => m.captured) || legal[Math.floor(Math.random() * legal.length)];
   }
 
   async _triggerAIMove() {
-    if (this.chess.isGameOver() || this.activeLesson) return;
+    if (this.chess.isGameOver() || this.activeLesson || this.aiThinking || this.busy) return;
     const token = this._gameToken;
     this.awaitingCoachDecision = false;
     this.aiThinking = true;
@@ -969,19 +991,27 @@ class XadrezApp {
       const pauseMs = this.prefs.speedMode === 'fast' ? 0 : 100;
       if (pauseMs > 0) await new Promise((r) => setTimeout(r, pauseMs));
       if (token !== this._gameToken) return;
-      const res = await this.ai.getBestMove(this.chess.fen(), this.prefs.difficulty);
-      if (token !== this._gameToken || res.cancelled) return;
-      let chosen = res.move;
-      if (!chosen && res.timedOut) {
-        const legal = this.chess.moves({ verbose: true });
-        if (legal.length > 0) {
-          chosen = legal.find((m) => m.captured) || legal[Math.floor(Math.random() * legal.length)];
-        }
+
+      let chosen = null;
+      try {
+        const res = await this.ai.getBestMove(this.chess.fen(), this.prefs.difficulty);
+        if (token !== this._gameToken || res.cancelled) return;
+        chosen = res.move || null;
+      } catch (err) {
+        console.error('AI worker failed, using fallback move:', err);
       }
+
+      if (token !== this._gameToken || this.chess.isGameOver()) return;
+      if (!chosen) chosen = this._pickFallbackMove();
       if (!chosen) return;
+
       this.aiThinking = false;
       this.scene.setAIThinking(false);
-      await this._executeMove(chosen, false);
+      const applied = await this._executeMove(chosen, false);
+      if (applied === false && token === this._gameToken && !this.chess.isGameOver()) {
+        const fallback = this._pickFallbackMove();
+        if (fallback) await this._executeMove(fallback, false);
+      }
     } catch (err) {
       console.error('AI move failed:', err);
     } finally {
@@ -1002,6 +1032,7 @@ class XadrezApp {
     this._gameToken++;
     this.ai.cancelAll();
     this.aiThinking = false;
+    this.scene.setAIThinking(false);
     this.scene.clearHint();
     this.selectedSquare = null;
     this.scene.setSelection(null, []);
@@ -1154,6 +1185,10 @@ class XadrezApp {
       this.dom.statusText.textContent = this.chess.isCheckmate() ? 'Xeque-Mate!' : 'Empate';
     } else if (this.aiThinking) {
       this.dom.statusText.textContent = 'Computador pensando...';
+    } else if (this.busy && this.isVsAI) {
+      this.dom.statusText.textContent = turn === this.playerColor
+        ? 'Computador jogando...'
+        : 'Executando lance...';
     } else if (this.awaitingCoachDecision) {
       this.dom.statusText.textContent = 'Veja o aviso do Treinador para continuar';
     } else if (this.activeLesson) {

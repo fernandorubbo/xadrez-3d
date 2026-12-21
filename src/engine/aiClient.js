@@ -26,12 +26,16 @@ export class AIClient {
       if (ok) entry.resolve(rest);
       else entry.reject(new Error(error || 'AI worker error'));
     };
-    this.worker.onerror = (err) => {
+    const handleFatal = (err) => {
       for (const entry of this.pending.values()) {
         entry.reject(err);
       }
       this.pending.clear();
+      // Recreate worker after crash so subsequent AI turns don't stay dead
+      try { this._initWorker(); } catch {}
     };
+    this.worker.onerror = handleFatal;
+    this.worker.onmessageerror = handleFatal;
   }
 
   cancelAll() {
@@ -50,7 +54,7 @@ export class AIClient {
         timer = window.setTimeout(() => {
           if (!this.pending.has(id)) return;
           this.pending.delete(id);
-          this._initWorker();
+          try { this._initWorker(); } catch {}
           resolve({ timedOut: true, move: null, candidates: [] });
         }, timeoutMs);
       }
@@ -58,7 +62,13 @@ export class AIClient {
         resolve: (v) => { if (timer) clearTimeout(timer); resolve(v); },
         reject: (e) => { if (timer) clearTimeout(timer); reject(e); },
       });
-      this.worker.postMessage({ id, ...payload });
+      try {
+        this.worker.postMessage({ id, ...payload });
+      } catch (err) {
+        const entry = this.pending.get(id);
+        this.pending.delete(id);
+        if (entry) entry.reject(err);
+      }
     });
   }
 

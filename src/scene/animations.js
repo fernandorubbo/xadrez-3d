@@ -941,19 +941,46 @@ export class EffectsManager {
 }
 
 export function runTween(duration, onUpdate) {
-  if (duration <= 0.005) {
-    onUpdate(1);
+  const safeUpdate = (t) => {
+    try {
+      onUpdate(t);
+      return true;
+    } catch (err) {
+      console.error('Tween update error:', err);
+      return false;
+    }
+  };
+  if (!Number.isFinite(duration) || duration <= 0.005) {
+    safeUpdate(1);
     return Promise.resolve();
   }
   return new Promise((resolve) => {
     const start = performance.now();
-    const step = (now) => {
-      const t = Math.min(1, (now - start) / (duration * 1000));
-      onUpdate(t);
-      if (t < 1) requestAnimationFrame(step);
-      else resolve();
+    const durMs = duration * 1000;
+    let finished = false;
+    let rafId = 0;
+    let guardId = 0;
+    const finish = (emitEnd) => {
+      if (finished) return;
+      finished = true;
+      if (rafId) cancelAnimationFrame(rafId);
+      if (guardId) clearTimeout(guardId);
+      if (emitEnd) safeUpdate(1);
+      resolve();
     };
-    requestAnimationFrame(step);
+    // Wall-clock guard so a paused/throttled rAF (e.g. background tab or driver hiccup) can never hang the game
+    guardId = setTimeout(() => finish(true), durMs + 2500);
+    const step = (now) => {
+      if (finished) return;
+      const t = Math.min(1, Math.max(0, (now - start) / durMs));
+      if (!safeUpdate(t)) {
+        finish(false);
+        return;
+      }
+      if (t < 1) rafId = requestAnimationFrame(step);
+      else finish(false);
+    };
+    rafId = requestAnimationFrame(step);
   });
 }
 
