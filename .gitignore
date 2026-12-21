@@ -1,5 +1,6 @@
 node_modules/
 dist/
+package-lock.json
 concepts/
 __pycache__/
 *.pyc
