@@ -141,6 +141,16 @@
           </div>
         </section>
 
+        <section class="setting-group">
+          <label class="setting-label">Instrutor (dicas e avisos)</label>
+          <div class="segmented" id="seg-coach">
+            <button type="button" data-value="on">Ligado</button>
+            <button type="button" data-value="manual">Só Dica</button>
+            <button type="button" data-value="off">Desligado</button>
+          </div>
+          <p class="setting-hint">Ligado avisa ao deixar peça sem proteção e mostra aberturas. Só Dica ajuda apenas ao clicar em Dica. Desligado remove todos os avisos e oculta o botão Dica.</p>
+        </section>
+
         <div id="theme-options-container" hidden></div>
 
         <section class="setting-group">
@@ -183,16 +193,6 @@
         </section>
 
         <section class="setting-group">
-          <label class="toggle-row">
-            <span>
-              <strong>Avisar se deixar peça sem proteção</strong>
-              <small>O Treinador avisa logo após o lance e permite desfazer.</small>
-            </span>
-            <input id="chk-coach-warn" type="checkbox" checked />
-          </label>
-        </section>
-
-        <section class="setting-group">
           <label class="setting-label">Som</label>
           <div class="slider-row">
             <span>Geral</span>
@@ -211,8 +211,8 @@
         <p class="setting-hint tip-controls">
           <strong>Câmera livre:</strong> arraste com o mouse para girar ao redor do tabuleiro, use a rodinha para dar zoom e clique com o botão direito para mover.
         </p>
-        <p class="setting-hint" style="text-align:center;opacity:0.75">Suas configurações são salvas automaticamente.</p>
-        <p class="setting-hint" style="text-align:center;opacity:0.65">Xadrez 3D · v2.1.0</p>
+        <p class="setting-hint" style="text-align:center;opacity:0.75">Suas configurações e a partida atual são salvas automaticamente.</p>
+        <p id="app-version" class="setting-hint" style="text-align:center;opacity:0.65">Xadrez 3D</p>
       </div>
     </aside>
 

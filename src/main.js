@@ -26,6 +26,21 @@ function sanitizePrefs(raw) {
   const s = raw && typeof raw === 'object' ? raw : {};
   const clamp01 = (v, def) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : def);
   const diff = Number.isInteger(s.difficulty) && s.difficulty >= 1 && s.difficulty <= DIFFICULTY_LEVELS.length ? s.difficulty : 2;
+  const coachMode = ['on', 'manual', 'off'].includes(s.coachMode)
+    ? s.coachMode
+    : (s.coachWarnings === false ? 'off' : 'on');
+  const rawSaved = s.savedGame && typeof s.savedGame === 'object' ? s.savedGame : null;
+  const savedGame = rawSaved
+    && typeof rawSaved.pgn === 'string'
+    && rawSaved.pgn.trim().length > 0
+    && rawSaved.pgn.length <= 32768
+    && ['ai-w', 'ai-b', 'pvp'].includes(rawSaved.gameMode)
+    ? {
+        pgn: rawSaved.pgn,
+        gameMode: rawSaved.gameMode,
+        lastOpeningName: typeof rawSaved.lastOpeningName === 'string' ? rawSaved.lastOpeningName.slice(0, 120) : null,
+      }
+    : null;
   return {
     themeId: typeof s.themeId === 'string' && s.themeId ? s.themeId : DEFAULT_THEME_ID,
     gameMode: ['ai-w', 'ai-b', 'pvp'].includes(s.gameMode) ? s.gameMode : 'ai-w',
@@ -36,7 +51,9 @@ function sanitizePrefs(raw) {
     qualityMode: ['auto', 'low', 'high'].includes(s.qualityMode) ? s.qualityMode : 'auto',
     showEnvironment: s.showEnvironment !== undefined ? Boolean(s.showEnvironment) : true,
     resolutionScale: ['auto', '1', '0.75', '0.55'].includes(String(s.resolutionScale)) ? String(s.resolutionScale) : 'auto',
-    coachWarnings: s.coachWarnings !== undefined ? Boolean(s.coachWarnings) : true,
+    coachMode,
+    coachWarnings: coachMode === 'on',
+    savedGame,
     muted: Boolean(s.muted),
     masterVol: clamp01(s.masterVol, 0.72),
     sfxVol: clamp01(s.sfxVol, 0.85),
@@ -64,17 +81,31 @@ function loadPrefs() {
 }
 
 let _diskSaveTimer = null;
+let _pendingDiskPayload = null;
+function flushDiskPrefs() {
+  if (!HAS_LOCAL_PREFS_API || !_pendingDiskPayload) return;
+  const payload = _pendingDiskPayload;
+  _pendingDiskPayload = null;
+  clearTimeout(_diskSaveTimer);
+  _diskSaveTimer = null;
+  fetch('./api/prefs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: payload, keepalive: true }).catch(() => {});
+}
+if (typeof window !== 'undefined' && HAS_LOCAL_PREFS_API) {
+  window.addEventListener('pagehide', flushDiskPrefs);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushDiskPrefs();
+  });
+}
 function savePrefs(prefs) {
   const payload = JSON.stringify(prefs);
   try {
     localStorage.setItem(STORAGE_KEY, payload);
   } catch {}
   if (HAS_LOCAL_PREFS_API) {
-    // Also mirror settings to %LOCALAPPDATA%\Xadrez3D\config.json when launched via the Windows launcher
+    // Also mirror settings & saved game to %LOCALAPPDATA%\Xadrez3D\config.json when launched via the Windows launcher
+    _pendingDiskPayload = payload;
     clearTimeout(_diskSaveTimer);
-    _diskSaveTimer = setTimeout(() => {
-      fetch('./api/prefs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: payload, keepalive: true }).catch(() => {});
-    }, 180);
+    _diskSaveTimer = setTimeout(flushDiskPrefs, 180);
   }
 }
 
@@ -132,7 +163,9 @@ class XadrezApp {
     this._renderLessonsModal();
 
     this.scene.setTheme(this.theme, this.chess.board());
-    this.startNewGame({ animateCamera: false });
+    if (!this._restoreSavedGame()) {
+      this.startNewGame({ animateCamera: false, clearSaved: false });
+    }
 
     // If launched via the Windows launcher and browser storage was cleared, restore from config.json on disk
     if (HAS_LOCAL_PREFS_API) {
@@ -177,6 +210,9 @@ class XadrezApp {
         this._renderThemesModal();
         this._renderGalleryModal();
         this._renderLessonsModal();
+        if (this.chess.history().length === 0 && this.prefs.savedGame && this._restoreSavedGame()) {
+          return;
+        }
         if (this.chess.history().length === 0 && this.isVsAI && this.chess.turn() !== this.playerColor) {
           this._triggerAIMove();
         }
@@ -237,13 +273,14 @@ class XadrezApp {
       difficultyList: $('difficulty-list'),
       segSpeed: $('seg-speed'),
       segAid: $('seg-aid'),
+      segCoach: $('seg-coach'),
       themeOptionsContainer: $('theme-options-container'),
       segEnvironment: $('seg-environment'),
       segStyle: $('seg-style'),
       segQuality: $('seg-quality'),
       segResolution: $('seg-resolution'),
       qualityHint: $('quality-hint'),
-      chkCoachWarn: $('chk-coach-warn'),
+      appVersion: $('app-version'),
       volMaster: $('vol-master'),
       volSfx: $('vol-sfx'),
       volAmbient: $('vol-ambient'),
@@ -322,7 +359,7 @@ class XadrezApp {
       this.scene.clearHint();
       if (this.activeLesson) {
         this.activeLesson = null;
-        this.startNewGame({ animateCamera: false });
+        if (!this._restoreSavedGame()) this.startNewGame({ animateCamera: false, clearSaved: false });
       } else {
         this.awaitingCoachDecision = false;
         this.dom.coachCard.hidden = true;
@@ -359,6 +396,22 @@ class XadrezApp {
       savePrefs(this.prefs);
     });
 
+    this._bindSegmented(this.dom.segCoach, (val) => {
+      this.prefs.coachMode = ['on', 'manual', 'off'].includes(val) ? val : 'on';
+      this.prefs.coachWarnings = this.prefs.coachMode === 'on';
+      savePrefs(this.prefs);
+      if (this.prefs.coachMode !== 'on' && !this.activeLesson) {
+        this.scene.clearHint();
+        const wasWaiting = this.awaitingCoachDecision;
+        this.awaitingCoachDecision = false;
+        this.dom.coachCard.hidden = true;
+        if (wasWaiting && this.isVsAI && !this.chess.isGameOver() && this.chess.turn() !== this.playerColor) {
+          this._triggerAIMove();
+        }
+      }
+      this._updateHUD();
+    });
+
     this._bindSegmented(this.dom.segEnvironment, (val) => {
       this.prefs.showEnvironment = val === 'on';
       this.scene.setEnvironmentVisible(this.prefs.showEnvironment);
@@ -388,11 +441,6 @@ class XadrezApp {
     this._bindSegmented(this.dom.segGallerySide, (val) => {
       this.galleryTab = val;
       this._renderGalleryModal();
-    });
-
-    this.dom.chkCoachWarn.addEventListener('change', (e) => {
-      this.prefs.coachWarnings = e.target.checked;
-      savePrefs(this.prefs);
     });
 
     this.dom.volMaster.addEventListener('input', (e) => {
@@ -439,6 +487,7 @@ class XadrezApp {
     this._setSegmentedValue(this.dom.segMode, this.prefs.gameMode);
     this._setSegmentedValue(this.dom.segSpeed, this.prefs.speedMode);
     this._setSegmentedValue(this.dom.segAid, this.prefs.visualAid);
+    this._setSegmentedValue(this.dom.segCoach, this.prefs.coachMode);
     this._renderThemeOptionsUI();
     this._setSegmentedValue(this.dom.segEnvironment, this.prefs.showEnvironment ? 'on' : 'off');
     this._setSegmentedValue(this.dom.segStyle, this.prefs.pieceStyle);
@@ -454,7 +503,9 @@ class XadrezApp {
         : `Alta · sombras e desfoque · resolução ${pct}%`;
       this.dom.qualityHint.textContent = `Ativo agora: ${modeLabel} · v${pkg.version}.`;
     }
-    this.dom.chkCoachWarn.checked = this.prefs.coachWarnings;
+    if (this.dom.appVersion) {
+      this.dom.appVersion.textContent = `Xadrez 3D · v${pkg.version}`;
+    }
     this.dom.volMaster.value = String(this.prefs.masterVol);
     this.dom.volSfx.value = String(this.prefs.sfxVol);
     this.dom.volAmbient.value = String(this.prefs.ambientVol);
@@ -680,13 +731,79 @@ class XadrezApp {
     this._renderThemeOptionsUI();
   }
 
-  startNewGame({ animateCamera = true } = {}) {
+  _saveCurrentGame() {
+    if (this.activeLesson) return;
+    if (this.chess.history().length === 0 || this.chess.isGameOver()) {
+      if (this.prefs.savedGame) {
+        this.prefs.savedGame = null;
+        savePrefs(this.prefs);
+      }
+      return;
+    }
+    this.prefs.savedGame = {
+      pgn: this.chess.pgn(),
+      gameMode: this.prefs.gameMode,
+      lastOpeningName: this.lastOpeningName || null,
+    };
+    savePrefs(this.prefs);
+  }
+
+  _restoreSavedGame() {
+    const sg = this.prefs.savedGame;
+    if (!sg || !sg.pgn) return false;
+    const tmp = new Chess();
+    try {
+      tmp.loadPgn(sg.pgn);
+    } catch {
+      this.prefs.savedGame = null;
+      savePrefs(this.prefs);
+      return false;
+    }
+    if (tmp.history().length === 0 || tmp.isGameOver()) {
+      this.prefs.savedGame = null;
+      savePrefs(this.prefs);
+      return false;
+    }
     this._gameToken++;
     this.ai.cancelAll();
     this.awaitingCoachDecision = false;
     this.aiThinking = false;
     this.scene.setAIThinking(false);
     this.busy = false;
+    this.activeLesson = null;
+    this.lessonSolved = false;
+    this.prefs.gameMode = sg.gameMode;
+    this.chess = tmp;
+    const hist = tmp.history({ verbose: true });
+    this.uciHistory = hist.map((m) => m.from + m.to + (m.promotion || ''));
+    this.lastOpeningName = sg.lastOpeningName || null;
+    this.selectedSquare = null;
+    this.scene.clearHint();
+    this.scene.effects.clearAll();
+    this.scene.syncBoard(this.chess.board());
+    this.scene.setSelection(null, []);
+    this.scene.setOrientation(this.playerColor, false);
+    this.dom.coachCard.hidden = true;
+    this._renderSettingsUI();
+    this._syncMarkers(hist[hist.length - 1] || null);
+    this._updateHUD();
+    if (this.isVsAI && this.chess.turn() !== this.playerColor && !this.chess.isGameOver()) {
+      this._triggerAIMove();
+    }
+    return true;
+  }
+
+  startNewGame({ animateCamera = true, clearSaved = true } = {}) {
+    this._gameToken++;
+    this.ai.cancelAll();
+    this.awaitingCoachDecision = false;
+    this.aiThinking = false;
+    this.scene.setAIThinking(false);
+    this.busy = false;
+    if (clearSaved && this.prefs.savedGame) {
+      this.prefs.savedGame = null;
+      savePrefs(this.prefs);
+    }
     this.chess = new Chess();
     this.uciHistory = [];
     this.lastOpeningName = null;
@@ -738,11 +855,11 @@ class XadrezApp {
             title: lesson.title,
             lines: [lesson.goal, lesson.hintText],
             actions: [
-              { label: 'Sair da lição', onClick: () => { this.activeLesson = null; this.startNewGame(); } },
+              { label: 'Sair da lição', onClick: () => { this.activeLesson = null; if (!this._restoreSavedGame()) this.startNewGame(); } },
             ],
           });
         } },
-        { label: 'Sair da lição', onClick: () => { this.activeLesson = null; this.startNewGame(); } },
+        { label: 'Sair da lição', onClick: () => { this.activeLesson = null; if (!this._restoreSavedGame()) this.startNewGame(); } },
       ],
     });
   }
@@ -869,6 +986,7 @@ class XadrezApp {
     }
 
     this.uciHistory.push(move.from + move.to + (move.promotion || ''));
+    this._saveCurrentGame();
     this.busy = true;
     this.dom.btnUndo.disabled = true;
     this.dom.btnHint.disabled = true;
@@ -910,7 +1028,7 @@ class XadrezApp {
       if (next) {
         actions.push({ label: 'Próxima lição →', primary: true, onClick: () => this.startLesson(next) });
       }
-      actions.push({ label: 'Voltar ao jogo', onClick: () => { this.activeLesson = null; this.startNewGame(); } });
+      actions.push({ label: 'Voltar ao jogo', onClick: () => { this.activeLesson = null; if (!this._restoreSavedGame()) this.startNewGame(); } });
       this._showCoach({
         tag: 'Lição concluída!',
         variant: 'success',
@@ -927,9 +1045,10 @@ class XadrezApp {
       return;
     }
 
-    // Coach: opening detector & gentle blunder check for human moves
+    // Coach: opening detector & gentle blunder check for human moves (only when coachMode === 'on')
+    const coachAuto = this.prefs.coachMode === 'on';
     if (isHuman && this.isVsAI) {
-      const blunder = this.prefs.coachWarnings
+      const blunder = coachAuto
         ? evaluatePlayerBlunder(this.chess.fen(), move, move.color)
         : null;
       if (blunder && blunder.severity === 'warning') {
@@ -948,23 +1067,29 @@ class XadrezApp {
         return; // Pause briefly so dad can actually undo before the AI grabs his piece!
       }
 
-      const op = detectOpening(this.uciHistory);
-      if (op && op.name !== this.lastOpeningName && this.uciHistory.length <= 8) {
-        this.lastOpeningName = op.name;
-        this._showCoach({
-          tag: 'Abertura identificada',
-          title: op.name,
-          lines: [op.tip],
-          actions: [],
-        });
+      if (coachAuto) {
+        const op = detectOpening(this.uciHistory);
+        if (op && op.name !== this.lastOpeningName && this.uciHistory.length <= 8) {
+          this.lastOpeningName = op.name;
+          this._saveCurrentGame();
+          this._showCoach({
+            tag: 'Abertura identificada',
+            title: op.name,
+            lines: [op.tip],
+            actions: [],
+          });
+        }
       }
 
       this._triggerAIMove();
     } else if (isHuman && !this.isVsAI) {
-      const op = detectOpening(this.uciHistory);
-      if (op && op.name !== this.lastOpeningName && this.uciHistory.length <= 8) {
-        this.lastOpeningName = op.name;
-        this._showCoach({ tag: 'Abertura', title: op.name, lines: [op.tip] });
+      if (coachAuto) {
+        const op = detectOpening(this.uciHistory);
+        if (op && op.name !== this.lastOpeningName && this.uciHistory.length <= 8) {
+          this.lastOpeningName = op.name;
+          this._saveCurrentGame();
+          this._showCoach({ tag: 'Abertura', title: op.name, lines: [op.tip] });
+        }
       }
       // Also remind PvP when hint/fen changes
       void fenBefore;
@@ -1052,6 +1177,7 @@ class XadrezApp {
       if (undone) this.uciHistory.pop();
     }
 
+    this._saveCurrentGame();
     this.scene.syncBoard(this.chess.board());
     const hist = this.chess.history({ verbose: true });
     this._syncMarkers(hist[hist.length - 1] || null);
@@ -1060,6 +1186,7 @@ class XadrezApp {
 
   async requestHint() {
     if (this.busy || this.aiThinking || this.chess.isGameOver()) return;
+    if (!this.activeLesson && this.prefs.coachMode === 'off') return;
     if (this.activeLesson) {
       this.scene.showHint(this.activeLesson.hintMove.from, this.activeLesson.hintMove.to);
       this._showCoach({
@@ -1219,6 +1346,7 @@ class XadrezApp {
     }
 
     this.dom.btnUndo.disabled = this.busy || (!this.activeLesson && this.chess.history().length === 0);
+    this.dom.btnHint.hidden = !this.activeLesson && this.prefs.coachMode === 'off';
     this.dom.btnHint.disabled = this.busy || this.aiThinking || isOver;
   }
 
