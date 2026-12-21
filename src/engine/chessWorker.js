@@ -176,7 +176,7 @@ function moveOrderScore(m) {
   if (m.promotion) s += VAL[m.promotion];
   if (typeof m.flags === 'number') {
     if (m.flags & CASTLE_FLAGS) s += 35;
-  } else if (m.san === 'O-O' || m.san === 'O-O-O') {
+  } else if (typeof m.flags === 'string' ? (m.flags.includes('k') || m.flags.includes('q')) : m.san?.startsWith('O-O')) {
     s += 35;
   }
   return s;

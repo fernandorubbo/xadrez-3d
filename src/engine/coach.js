@@ -143,7 +143,7 @@ export function explainMove(fen, moveObj, score = 0) {
     tag = 'Defesa do Rei';
   }
 
-  if (move.san === 'O-O' || move.san === 'O-O-O') {
+  if (move.flags?.includes('k') || move.flags?.includes('q') || move.san?.startsWith('O-O')) {
     reasons.push('Faz o Roque: protege seu Rei atrás dos peões e traz a Torre para o jogo.');
     tag = 'Segurança';
   }

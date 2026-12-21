@@ -502,6 +502,7 @@ export class ChessScene {
   }
 
   syncBoard(boardArray) {
+    this._boardGen = (this._boardGen || 0) + 1;
     for (const piece of this.pieces.values()) {
       this.scene.remove(piece);
       disposePieceInstance(piece);
@@ -692,11 +693,32 @@ export class ChessScene {
   async animateMove(move, { isCheck = false, isCheckmate = false, nextBoard } = {}) {
     this._isBusy = true;
     this._cameraUserInterrupted = false;
+    const boardGen = this._boardGen || 0;
     try {
       await this._animateMoveInner(move, { isCheck, isCheckmate, nextBoard });
     } finally {
+      if (nextBoard && (this._boardGen || 0) === boardGen && this._isBoardOutOfSync(nextBoard)) {
+        this.syncBoard(nextBoard);
+      }
       this._isBusy = false;
     }
+  }
+
+  _isBoardOutOfSync(boardArray) {
+    const files = 'abcdefgh';
+    let expected = 0;
+    for (let r = 0; r < 8; r++) {
+      for (let c = 0; c < 8; c++) {
+        const cell = boardArray[r][c];
+        if (!cell) continue;
+        expected++;
+        const mesh = this.pieces.get(files[c] + (8 - r));
+        if (!mesh || mesh.userData.color !== cell.color || mesh.userData.type !== cell.type) {
+          return true;
+        }
+      }
+    }
+    return this.pieces.size !== expected;
   }
 
   async _animateMoveInner(move, { isCheck = false, isCheckmate = false, nextBoard } = {}) {
@@ -1368,11 +1390,17 @@ export class ChessScene {
     this.pieces.set(move.to, attacker);
     attacker.position.copy(toPos);
 
-    // 3. Castling rook slide (levitating over/past the king!)
-    if (move.san === 'O-O' || move.san === 'O-O-O') {
+    // 3. Castling rook slide (check flags so O-O+/O-O-O+/O-O#/O-O-O# are handled too!)
+    const isKingsideCastle = typeof move.flags === 'string'
+      ? move.flags.includes('k')
+      : /^O-O(?:[+#]|$)/.test(move.san || '');
+    const isQueensideCastle = typeof move.flags === 'string'
+      ? move.flags.includes('q')
+      : /^O-O-O(?:[+#]|$)/.test(move.san || '');
+    if (isKingsideCastle || isQueensideCastle) {
       const rank = move.color === 'w' ? '1' : '8';
-      const rFrom = (move.san === 'O-O' ? 'h' : 'a') + rank;
-      const rTo = (move.san === 'O-O' ? 'f' : 'd') + rank;
+      const rFrom = (isKingsideCastle ? 'h' : 'a') + rank;
+      const rTo = (isKingsideCastle ? 'f' : 'd') + rank;
       const rook = this.pieces.get(rFrom);
       if (rook) {
         this.sound?.playCastle(move.color);
