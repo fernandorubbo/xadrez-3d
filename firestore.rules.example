@@ -1,0 +1,37 @@
+// Copy this into Firebase Console -> Firestore Database -> Rules,
+// replace the placeholder Gmail addresses with the real authorized emails,
+// and click Publish. Do NOT commit personal email addresses to the public repo.
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAllowedUser(uid) {
+      return request.auth != null
+        && request.auth.uid == uid
+        && request.auth.token.email_verified == true
+        && request.auth.token.email in [
+          'SEU_EMAIL@gmail.com',
+          'EMAIL_DO_PAI@gmail.com'
+        ];
+    }
+
+    function isValidSyncDoc() {
+      let d = request.resource.data;
+      return d.keys().hasOnly(['schemaVersion', 'updatedAt', 'payload'])
+        && d.schemaVersion == 1
+        && d.updatedAt == request.time
+        && d.payload is string
+        && d.payload.toUtf8().size() <= 49152; // Hard 48 KiB UTF-8 ceiling per user
+    }
+
+    // Only one fixed document path per user; no other files, collections, or uploads allowed.
+    match /users/{uid}/state/sync {
+      allow get: if isAllowedUser(uid);
+      allow create, update: if isAllowedUser(uid) && isValidSyncDoc();
+      allow list, delete: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

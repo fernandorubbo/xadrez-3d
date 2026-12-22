@@ -15,7 +15,16 @@ import { AIClient, DIFFICULTY_LEVELS } from './engine/aiClient.js';
 import { detectOpening } from './engine/openings.js';
 import { evaluatePlayerBlunder, explainMove } from './engine/coach.js';
 import { LESSONS } from './engine/lessons.js';
-import { createEmptyStats, generateStatsTips, getDerivedMetrics, recordGame, sanitizeStats } from './engine/stats.js';
+import {
+  createEmptyStats,
+  detectDeviceLabel,
+  generateStatsTips,
+  getDerivedMetrics,
+  recordGame,
+  sanitizeDeviceLabel,
+  sanitizeStats,
+} from './engine/stats.js';
+import { CloudSync, mergeCloudState } from './engine/cloudSync.js';
 
 function escHtml(str) {
   return String(str ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -35,6 +44,25 @@ const HAS_LOCAL_PREFS_API = typeof location !== 'undefined'
   && location.hostname === '127.0.0.1'
   && location.port === '4173';
 
+function sanitizeSavedGame(rawSaved) {
+  if (!rawSaved || typeof rawSaved !== 'object') return null;
+  if (typeof rawSaved.pgn !== 'string' || rawSaved.pgn.trim().length === 0 || rawSaved.pgn.length > 32768) return null;
+  if (!['ai-w', 'ai-b', 'pvp'].includes(rawSaved.gameMode)) return null;
+  const rawMs = rawSaved.matchStats && typeof rawSaved.matchStats === 'object' ? rawSaved.matchStats : null;
+  return {
+    pgn: rawSaved.pgn,
+    gameMode: rawSaved.gameMode,
+    lastOpeningName: typeof rawSaved.lastOpeningName === 'string' ? rawSaved.lastOpeningName.slice(0, 120) : null,
+    matchStats: rawMs ? {
+      elapsedSec: Math.max(0, Math.floor(Number(rawMs.elapsedSec) || 0)),
+      captures: Math.max(0, Math.floor(Number(rawMs.captures) || 0)),
+      blunders: Math.max(0, Math.floor(Number(rawMs.blunders) || 0)),
+      hintsUsed: Math.max(0, Math.floor(Number(rawMs.hintsUsed) || 0)),
+      undosUsed: Math.max(0, Math.floor(Number(rawMs.undosUsed) || 0)),
+    } : null,
+  };
+}
+
 function sanitizePrefs(raw) {
   const s = raw && typeof raw === 'object' ? raw : {};
   const clamp01 = (v, def) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : def);
@@ -42,26 +70,8 @@ function sanitizePrefs(raw) {
   const coachMode = ['on', 'manual', 'off'].includes(s.coachMode)
     ? s.coachMode
     : (s.coachWarnings === false ? 'off' : 'on');
-  const rawSaved = s.savedGame && typeof s.savedGame === 'object' ? s.savedGame : null;
-  const rawMs = rawSaved?.matchStats && typeof rawSaved.matchStats === 'object' ? rawSaved.matchStats : null;
-  const savedGame = rawSaved
-    && typeof rawSaved.pgn === 'string'
-    && rawSaved.pgn.trim().length > 0
-    && rawSaved.pgn.length <= 32768
-    && ['ai-w', 'ai-b', 'pvp'].includes(rawSaved.gameMode)
-    ? {
-        pgn: rawSaved.pgn,
-        gameMode: rawSaved.gameMode,
-        lastOpeningName: typeof rawSaved.lastOpeningName === 'string' ? rawSaved.lastOpeningName.slice(0, 120) : null,
-        matchStats: rawMs ? {
-          elapsedSec: Math.max(0, Math.floor(Number(rawMs.elapsedSec) || 0)),
-          captures: Math.max(0, Math.floor(Number(rawMs.captures) || 0)),
-          blunders: Math.max(0, Math.floor(Number(rawMs.blunders) || 0)),
-          hintsUsed: Math.max(0, Math.floor(Number(rawMs.hintsUsed) || 0)),
-          undosUsed: Math.max(0, Math.floor(Number(rawMs.undosUsed) || 0)),
-        } : null,
-      }
-    : null;
+  const savedGame = sanitizeSavedGame(s.savedGame);
+  const savedGameUpdatedAt = Math.max(0, Math.floor(Number(s.savedGameUpdatedAt) || 0));
   return {
     themeId: typeof s.themeId === 'string' && s.themeId ? s.themeId : DEFAULT_THEME_ID,
     gameMode: ['ai-w', 'ai-b', 'pvp'].includes(s.gameMode) ? s.gameMode : 'ai-w',
@@ -75,7 +85,11 @@ function sanitizePrefs(raw) {
     coachMode,
     coachWarnings: coachMode === 'on',
     savedGame,
+    savedGameUpdatedAt,
     stats: sanitizeStats(s.stats),
+    ownerUid: typeof s.ownerUid === 'string' && s.ownerUid.trim() ? s.ownerUid.trim().slice(0, 128) : null,
+    ownerEmail: typeof s.ownerEmail === 'string' && s.ownerEmail.trim() ? s.ownerEmail.trim().slice(0, 160) : null,
+    deviceLabel: sanitizeDeviceLabel(s.deviceLabel) || detectDeviceLabel(),
     muted: Boolean(s.muted),
     masterVol: clamp01(s.masterVol, 0.72),
     sfxVol: clamp01(s.sfxVol, 0.85),
@@ -162,6 +176,11 @@ class XadrezApp {
     });
 
     this.ai = new AIClient();
+    this._resyncAfter = false;
+    this.cloud = new CloudSync({
+      onStatusChange: () => this._renderSyncUI(),
+      onSyncNeeded: (reason) => this._syncWithCloud(reason),
+    });
     this._cacheDom();
     this._applyThemeCSS();
 
@@ -194,6 +213,11 @@ class XadrezApp {
     // If launched via the Windows launcher and browser storage was cleared, restore from config.json on disk
     if (HAS_LOCAL_PREFS_API) {
       this._syncDiskPrefs();
+    }
+
+    // Quietly preload Firebase Auth + Firestore Lite on https:// so sign-in popup preserves the click gesture
+    if (this.cloud.isAvailable()) {
+      setTimeout(() => this.cloud.preload(), 1200);
     }
 
     // Unlock audio on first user interaction
@@ -355,6 +379,7 @@ class XadrezApp {
       this.openModal(this.dom.modalLearn);
     });
     this.dom.btnStats?.addEventListener('click', () => {
+      if (this.cloud.isAvailable() && !this.cloud.ready) this.cloud.preload();
       this._renderStatsModal();
       this.openModal(this.dom.modalStats);
     });
@@ -750,6 +775,30 @@ class XadrezApp {
       `;
     }).join('');
 
+    const deviceRows = m.byDevice.length === 0 ? '' : (() => {
+      const maxDev = Math.max(1, ...m.byDevice.map((d) => d.total));
+      return m.byDevice.map((d) => {
+        const wPct = (d.wins / maxDev) * 100;
+        const dPct = (d.draws / maxDev) * 100;
+        const lPct = (d.losses / maxDev) * 100;
+        const wr = `${Math.round((d.wins / d.total) * 100)}%`;
+        const isCurrent = d.device === this.prefs.deviceLabel;
+        return `
+          <div class="level-stat-row">
+            <div class="level-stat-top">
+              <strong>${escHtml(d.device)}${isCurrent ? ' <span class="device-here-tag">este aparelho</span>' : ''}</strong>
+              <span class="level-stat-nums">${d.wins}V · ${d.draws}E · ${d.losses}D (${wr})</span>
+            </div>
+            <div class="level-bar" aria-hidden="true">
+              <div class="seg-w" style="width:${wPct.toFixed(1)}%"></div>
+              <div class="seg-d" style="width:${dPct.toFixed(1)}%"></div>
+              <div class="seg-l" style="width:${lPct.toFixed(1)}%"></div>
+            </div>
+          </div>
+        `;
+      }).join('');
+    })();
+
     const tipsHtml = tips.map((tip) => `
       <div class="stats-tip is-${escHtml(tip.tone)}">
         <strong>${escHtml(tip.title)}</strong>
@@ -764,10 +813,11 @@ class XadrezApp {
           const pillTxt = g.result === 'win' ? 'Vitória' : g.result === 'loss' ? 'Derrota' : 'Empate';
           const sideTxt = g.playerColor === 'w' ? 'Brancas' : 'Pretas';
           const opTxt = g.opening ? ` · ${escHtml(g.opening)}` : '';
+          const devTxt = g.device ? ` · ${escHtml(g.device)}` : '';
           return `
             <div class="history-row">
               <span class="res-pill is-${escHtml(g.result)}">${pillTxt}</span>
-              <span><strong>Nível ${g.level}</strong> (${escHtml(lvl?.name || '')}) · ${sideTxt} · ${reasonLabel[g.reason] || 'Fim'} · ${g.moves} lances${opTxt}</span>
+              <span><strong>Nível ${g.level}</strong> (${escHtml(lvl?.name || '')}) · ${sideTxt} · ${reasonLabel[g.reason] || 'Fim'} · ${g.moves} lances${opTxt}${devTxt}</span>
               <span class="history-date">${fmtDate(g.ts)}</span>
             </div>
           `;
@@ -778,6 +828,8 @@ class XadrezApp {
       : 'Nenhum ainda';
 
     el.innerHTML = `
+      <div id="stats-sync-slot"></div>
+
       <div class="stats-kpis">
         <div class="stats-kpi is-win">
           <span>Vitórias</span>
@@ -824,6 +876,15 @@ class XadrezApp {
         </section>
       </div>
 
+      ${deviceRows ? `
+      <section class="stats-panel">
+        <div class="stats-panel-head">
+          <h3>Por aparelho (últimas ${stats.games.length} partidas)</h3>
+          <small>Totais acima já estão agregados · este aparelho: ${escHtml(this.prefs.deviceLabel)}</small>
+        </div>
+        <div class="device-stats-grid">${deviceRows}</div>
+      </section>` : ''}
+
       <section class="stats-panel">
         <h3>Dicas para evoluir</h3>
         <div class="stats-tips-grid">${tipsHtml}</div>
@@ -840,12 +901,191 @@ class XadrezApp {
       </div>
     `;
 
+    this._renderSyncUI();
+
     el.querySelector('#btn-stats-reset')?.addEventListener('click', () => {
-      if (!window.confirm('Deseja zerar todas as estatísticas de partidas deste aparelho?')) return;
-      this.prefs.stats = createEmptyStats();
+      const msg = this.cloud.user
+        ? 'Deseja zerar todas as estatísticas de partidas (inclusive na nuvem)?'
+        : 'Deseja zerar todas as estatísticas de partidas deste aparelho?';
+      if (!window.confirm(msg)) return;
+      this.prefs.stats = createEmptyStats(Date.now());
       savePrefs(this.prefs);
       this._renderStatsModal();
+      if (this.cloud.user) this._syncWithCloud('immediate');
     });
+  }
+
+  _getLocalSyncState() {
+    return {
+      stats: sanitizeStats(this.prefs.stats),
+      completedLessons: Array.isArray(this.prefs.completedLessons) ? this.prefs.completedLessons : [],
+      savedGame: sanitizeSavedGame(this.prefs.savedGame),
+      savedGameUpdatedAt: this.prefs.savedGameUpdatedAt || 0,
+    };
+  }
+
+  _renderSyncUI() {
+    const slot = this.dom.statsContent?.querySelector('#stats-sync-slot');
+    if (!slot) return;
+    if (!this.cloud.isAvailable()) {
+      slot.innerHTML = '';
+      slot.hidden = true;
+      return;
+    }
+    slot.hidden = false;
+    const { user, status, lastSyncAt, lastError } = this.cloud;
+    const fmtTime = (ts) => {
+      try {
+        return new Intl.DateTimeFormat('pt-BR', { hour: '2-digit', minute: '2-digit' }).format(new Date(ts));
+      } catch {
+        return '';
+      }
+    };
+
+    if (user) {
+      let badge = 'Conectado';
+      let tone = '';
+      if (status === 'syncing') { badge = 'Sincronizando…'; tone = 'is-accent'; }
+      else if (status === 'synced') { badge = lastSyncAt ? `Sincronizado às ${fmtTime(lastSyncAt)}` : 'Sincronizado'; tone = 'is-ok'; }
+      else if (status === 'offline') { badge = 'Sem internet · salvo localmente'; tone = 'is-muted'; }
+      else if (status === 'error') { badge = lastError || 'Erro ao sincronizar · salvo localmente'; tone = 'is-warn'; }
+      slot.innerHTML = `
+        <div class="sync-banner is-connected">
+          <div class="sync-info">
+            <strong>Sincronização ativa · ${escHtml(user.email || user.displayName || 'Conta Google')}</strong>
+            <small class="sync-status ${tone}">${escHtml(badge)} · Apenas progresso e partida atual (gráficos ficam por aparelho).</small>
+          </div>
+          <div class="sync-actions">
+            <button id="btn-sync-now" class="btn-secondary" type="button" ${status === 'syncing' ? 'disabled' : ''}>Sincronizar agora</button>
+            <button id="btn-sync-out" class="btn-secondary" type="button">Sair</button>
+          </div>
+        </div>
+      `;
+      slot.querySelector('#btn-sync-now')?.addEventListener('click', () => this._syncWithCloud('manual'));
+      slot.querySelector('#btn-sync-out')?.addEventListener('click', () => this.cloud.signOut());
+    } else {
+      const note = status === 'preparing'
+        ? 'Preparando login do Google… clique novamente em 1 segundo.'
+        : status === 'signing-in'
+          ? 'Abrindo janela de login do Google…'
+          : (status === 'unauthorized' || status === 'error')
+            ? lastError
+            : 'Opcional: entre com sua conta Google para manter métricas, lições e a partida atual sincronizadas entre PC e celular. Tudo continua salvo no navegador mesmo sem entrar.';
+      const noteTone = status === 'unauthorized' || status === 'error' ? 'is-warn' : '';
+      slot.innerHTML = `
+        <div class="sync-banner">
+          <div class="sync-info">
+            <strong>Sincronizar entre aparelhos</strong>
+            <small class="sync-status ${noteTone}">${escHtml(note)}</small>
+          </div>
+          <div class="sync-actions">
+            <button id="btn-sync-in" class="btn-primary" type="button" ${status === 'signing-in' ? 'disabled' : ''}>Entrar com Google</button>
+          </div>
+        </div>
+      `;
+      // Call signIn() directly inside click handler (no await before it) so mobile browsers allow the popup
+      slot.querySelector('#btn-sync-in')?.addEventListener('click', () => {
+        this.cloud.signIn();
+      });
+    }
+  }
+
+  async _syncWithCloud(reason = 'manual') {
+    const user = this.cloud.user;
+    if (!user) return;
+    if (this.cloud._syncing) {
+      this._resyncAfter = true;
+      return;
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      this.cloud._pendingPush = true;
+      this.cloud._setStatus('offline');
+      return;
+    }
+
+    this.cloud._syncing = true;
+    this.cloud._setStatus('syncing');
+    try {
+      const remoteRaw = await this.cloud.pull(user.uid);
+      const remote = remoteRaw ? {
+        stats: sanitizeStats(remoteRaw.stats),
+        completedLessons: Array.isArray(remoteRaw.completedLessons) ? remoteRaw.completedLessons.filter((x) => typeof x === 'string') : [],
+        savedGame: sanitizeSavedGame(remoteRaw.savedGame),
+        savedGameUpdatedAt: Math.max(0, Math.floor(Number(remoteRaw.savedGameUpdatedAt) || 0)),
+      } : null;
+
+      const local = this._getLocalSyncState();
+      const prevLocalPgn = local.savedGame?.pgn || null;
+      let nextState;
+      let shouldPush = false;
+
+      if (this.prefs.ownerUid && this.prefs.ownerUid !== user.uid) {
+        // Guard against mixing two different Google accounts on the same browser
+        const prevLabel = this.prefs.ownerEmail || 'outra conta';
+        const ok = window.confirm(
+          `Este navegador já tem progresso vinculado a ${prevLabel}. Deseja trocar para ${user.email || 'esta conta'} (substituindo o progresso local pelos dados da sua nuvem)? Cancelar mantém desconectado.`
+        );
+        if (!ok) {
+          await this.cloud.signOut();
+          return;
+        }
+        nextState = remote || {
+          stats: createEmptyStats(),
+          completedLessons: [],
+          savedGame: null,
+          savedGameUpdatedAt: 0,
+        };
+        shouldPush = !remote;
+      } else {
+        // Same user (including after playing offline/logged out) or first-time link: merge deltas cleanly
+        nextState = remote ? mergeCloudState(local, remote) : local;
+        shouldPush = !remote || reason === 'manual' || JSON.stringify(nextState) !== JSON.stringify(remote);
+      }
+
+      this.prefs.stats = sanitizeStats(nextState.stats);
+      this.prefs.completedLessons = nextState.completedLessons;
+      this.prefs.savedGame = nextState.savedGame;
+      this.prefs.savedGameUpdatedAt = nextState.savedGameUpdatedAt;
+      this.prefs.ownerUid = user.uid;
+      this.prefs.ownerEmail = user.email || this.prefs.ownerEmail;
+      savePrefs(this.prefs);
+
+      const nextPgn = this.prefs.savedGame?.pgn || null;
+      if (nextPgn !== prevLocalPgn && !this.busy && !this.aiThinking && !this.activeLesson) {
+        if (this.prefs.savedGame) this._restoreSavedGame();
+        else if (prevLocalPgn) this.startNewGame({ animateCamera: false, clearSaved: false });
+      }
+
+      if (shouldPush) {
+        await this.cloud.push(user.uid, this._getLocalSyncState());
+      }
+
+      this.cloud.lastSyncAt = Date.now();
+      this.cloud.clearPendingPush();
+      this.cloud._setStatus('synced');
+      if (this.dom.modalStats && !this.dom.modalStats.hidden) this._renderStatsModal();
+      if (this.dom.modalLearn && !this.dom.modalLearn.hidden) this._renderLessonsModal();
+    } catch (err) {
+      if (this.cloud.isPermissionError(err)) {
+        // Set status before signOut so onAuthStateChanged(null) doesn't reset it to 'idle',
+        // and let signOut({ keepStatus: true }) emit the update once user is cleared (no flash).
+        this.cloud.status = 'unauthorized';
+        this.cloud.lastError = 'Esta conta não está habilitada para sincronização na nuvem. Seu progresso continua salvo normalmente neste navegador.';
+        await this.cloud.signOut({ keepStatus: true });
+      } else if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        this.cloud._pendingPush = true;
+        this.cloud._setStatus('offline');
+      } else {
+        console.error('Cloud sync failed:', err);
+        this.cloud._setStatus('error', 'Não foi possível sincronizar agora. Tudo segue salvo localmente.');
+      }
+    } finally {
+      this.cloud._syncing = false;
+      if (this._resyncAfter && this.cloud.user) {
+        this._resyncAfter = false;
+        this.cloud.scheduleSync(800);
+      }
+    }
   }
 
   _renderThemeOptionsUI() {
@@ -940,7 +1180,9 @@ class XadrezApp {
     if (this.chess.history().length === 0 || this.chess.isGameOver()) {
       if (this.prefs.savedGame) {
         this.prefs.savedGame = null;
+        this.prefs.savedGameUpdatedAt = Date.now();
         savePrefs(this.prefs);
+        if (this.cloud.user) this.cloud.scheduleSync(1500);
       }
       return;
     }
@@ -956,7 +1198,9 @@ class XadrezApp {
         undosUsed: this.matchStats?.undosUsed || 0,
       },
     };
+    this.prefs.savedGameUpdatedAt = Date.now();
     savePrefs(this.prefs);
+    if (this.cloud.user) this.cloud.scheduleSync(3000);
   }
 
   _restoreSavedGame() {
@@ -1015,7 +1259,9 @@ class XadrezApp {
     this.busy = false;
     if (clearSaved && this.prefs.savedGame) {
       this.prefs.savedGame = null;
+      this.prefs.savedGameUpdatedAt = Date.now();
       savePrefs(this.prefs);
+      if (this.cloud.user) this._syncWithCloud('immediate');
     }
     this.chess = new Chess();
     this.uciHistory = [];
@@ -1238,6 +1484,7 @@ class XadrezApp {
       if (!this.prefs.completedLessons.includes(this.activeLesson.id)) {
         this.prefs.completedLessons.push(this.activeLesson.id);
         savePrefs(this.prefs);
+        if (this.cloud.user) this._syncWithCloud('immediate');
       }
       this.sound.playLessonSuccess();
       const idx = LESSONS.findIndex((l) => l.id === this.activeLesson.id);
@@ -1634,10 +1881,13 @@ class XadrezApp {
         undosUsed: this.matchStats?.undosUsed || 0,
         opening: this.lastOpeningName,
         themeId: this.theme?.id,
+        device: this.prefs.deviceLabel,
         durationSec: this._getMatchElapsedSec(),
       });
       this.prefs.savedGame = null;
+      this.prefs.savedGameUpdatedAt = Date.now();
       savePrefs(this.prefs);
+      if (this.cloud.user) this._syncWithCloud('immediate');
     }
 
     this.sound.playGameOver(soundType);

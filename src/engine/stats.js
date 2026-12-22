@@ -1,14 +1,144 @@
 import { DIFFICULTY_LEVELS } from './aiClient.js';
 import { LESSONS } from './lessons.js';
 
-const MAX_RECENT_GAMES = 100;
+export const MAX_RECENT_GAMES = 150;
 
-export function createEmptyStats() {
+function posInt(v, max = 1e7) {
+  const n = Math.floor(Number(v));
+  return Number.isFinite(n) && n > 0 ? Math.min(max, n) : 0;
+}
+
+function minPositive(a, b) {
+  if (a > 0 && b > 0) return Math.min(a, b);
+  return a > 0 ? a : (b > 0 ? b : null);
+}
+
+export function sanitizeDeviceLabel(raw) {
+  if (typeof raw !== 'string') return '';
+  return raw.trim().replace(/\s+/g, ' ').slice(0, 32);
+}
+
+export function detectDeviceLabel(ua = (typeof navigator !== 'undefined' ? navigator.userAgent : '')) {
+  const s = String(ua || '');
+  if (/iPad|Macintosh.*Mobile/i.test(s)) return 'iPad';
+  if (/iPhone/i.test(s)) return 'iPhone';
+  if (/Android/i.test(s)) return /Mobile/i.test(s) ? 'Celular Android' : 'Tablet Android';
+  if (/Windows/i.test(s)) return 'PC Windows';
+  if (/Macintosh|Mac OS X/i.test(s)) return 'Mac';
+  if (/CrOS/i.test(s)) return 'Chromebook';
+  if (/Linux/i.test(s)) return 'PC Linux';
+  return 'Navegador';
+}
+
+function makeGameId(ts) {
+  const rand = Math.random().toString(36).slice(2, 7);
+  return `${ts}-${rand}`;
+}
+
+function emptyByLevel() {
   const byLevel = {};
   for (const d of DIFFICULTY_LEVELS) {
     byLevel[d.level] = { wins: 0, losses: 0, draws: 0, fastestWinMoves: null };
   }
+  return byLevel;
+}
+
+function emptyOverflow() {
   return {
+    wins: 0,
+    losses: 0,
+    draws: 0,
+    bestStreak: 0,
+    totalMoves: 0,
+    totalCaptures: 0,
+    totalBlunders: 0,
+    totalHints: 0,
+    totalUndos: 0,
+    totalTimeSec: 0,
+    lastEvictedTs: 0,
+    byLevel: emptyByLevel(),
+  };
+}
+
+function sanitizeByLevel(raw) {
+  const out = emptyByLevel();
+  if (!raw || typeof raw !== 'object') return out;
+  for (const d of DIFFICULTY_LEVELS) {
+    const src = raw[d.level] || raw[String(d.level)];
+    if (!src || typeof src !== 'object') continue;
+    const fw = posInt(src.fastestWinMoves, 999);
+    out[d.level] = {
+      wins: posInt(src.wins),
+      losses: posInt(src.losses),
+      draws: posInt(src.draws),
+      fastestWinMoves: fw > 0 ? fw : null,
+    };
+  }
+  return out;
+}
+
+function sanitizeOverflow(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = emptyOverflow();
+  for (const k of ['wins', 'losses', 'draws', 'bestStreak', 'totalMoves', 'totalCaptures', 'totalBlunders', 'totalHints', 'totalUndos', 'totalTimeSec']) {
+    o[k] = posInt(raw[k]);
+  }
+  o.lastEvictedTs = posInt(raw.lastEvictedTs, 9e15);
+  o.byLevel = sanitizeByLevel(raw.byLevel);
+  const hasAny = o.wins + o.losses + o.draws > 0 || o.lastEvictedTs > 0;
+  return hasAny ? o : null;
+}
+
+function foldGameIntoOverflow(overflow, g) {
+  const o = overflow ? sanitizeOverflow(overflow) || emptyOverflow() : emptyOverflow();
+  if (g.ts <= o.lastEvictedTs) return o;
+  if (g.result === 'win') {
+    o.wins += 1;
+    o.byLevel[g.level].wins += 1;
+    if (g.moves > 0) o.byLevel[g.level].fastestWinMoves = minPositive(o.byLevel[g.level].fastestWinMoves, g.moves);
+  } else if (g.result === 'loss') {
+    o.losses += 1;
+    o.byLevel[g.level].losses += 1;
+  } else {
+    o.draws += 1;
+    o.byLevel[g.level].draws += 1;
+  }
+  o.totalMoves += g.moves;
+  o.totalCaptures += g.captures;
+  o.totalBlunders += g.blunders;
+  o.totalHints += g.hintsUsed;
+  o.totalUndos += g.undosUsed;
+  o.totalTimeSec += g.durationSec;
+  o.lastEvictedTs = Math.max(o.lastEvictedTs, g.ts);
+  return o;
+}
+
+function mergeOverflow(a, b) {
+  const oa = sanitizeOverflow(a);
+  const ob = sanitizeOverflow(b);
+  if (!oa && !ob) return null;
+  if (!oa) return ob;
+  if (!ob) return oa;
+  const out = emptyOverflow();
+  for (const k of ['wins', 'losses', 'draws', 'bestStreak', 'totalMoves', 'totalCaptures', 'totalBlunders', 'totalHints', 'totalUndos', 'totalTimeSec']) {
+    out[k] = Math.max(oa[k], ob[k]);
+  }
+  out.lastEvictedTs = Math.max(oa.lastEvictedTs, ob.lastEvictedTs);
+  for (const d of DIFFICULTY_LEVELS) {
+    out.byLevel[d.level] = {
+      wins: Math.max(oa.byLevel[d.level].wins, ob.byLevel[d.level].wins),
+      losses: Math.max(oa.byLevel[d.level].losses, ob.byLevel[d.level].losses),
+      draws: Math.max(oa.byLevel[d.level].draws, ob.byLevel[d.level].draws),
+      fastestWinMoves: minPositive(oa.byLevel[d.level].fastestWinMoves, ob.byLevel[d.level].fastestWinMoves),
+    };
+  }
+  return out;
+}
+
+export function createEmptyStats(resetAt = 0) {
+  return {
+    resetAt: posInt(resetAt, 9e15),
+    overflow: null,
     totals: {
       wins: 0,
       losses: 0,
@@ -23,14 +153,77 @@ export function createEmptyStats() {
       totalTimeSec: 0,
       pvpGames: 0,
     },
-    byLevel,
+    byLevel: emptyByLevel(),
     games: [],
   };
 }
 
-function posInt(v, max = 1e7) {
-  const n = Math.floor(Number(v));
-  return Number.isFinite(n) && n > 0 ? Math.min(max, n) : 0;
+function recomputeStats(games, resetAt, pvpGames, overflow) {
+  const sorted = [...games].sort((a, b) => (b.ts - a.ts) || b.id.localeCompare(a.id));
+  let ov = sanitizeOverflow(overflow);
+  while (sorted.length > MAX_RECENT_GAMES) {
+    const oldest = sorted.pop();
+    ov = foldGameIntoOverflow(ov, oldest);
+  }
+
+  const out = createEmptyStats(resetAt);
+  out.overflow = ov;
+  out.totals.pvpGames = posInt(pvpGames);
+  if (ov) {
+    out.totals.wins = ov.wins;
+    out.totals.losses = ov.losses;
+    out.totals.draws = ov.draws;
+    out.totals.bestStreak = ov.bestStreak;
+    out.totals.totalMoves = ov.totalMoves;
+    out.totals.totalCaptures = ov.totalCaptures;
+    out.totals.totalBlunders = ov.totalBlunders;
+    out.totals.totalHints = ov.totalHints;
+    out.totals.totalUndos = ov.totalUndos;
+    out.totals.totalTimeSec = ov.totalTimeSec;
+    out.byLevel = sanitizeByLevel(ov.byLevel);
+  }
+
+  // Walk oldest -> newest to compute currentStreak and bestStreak deterministically
+  let streak = 0;
+  for (let i = sorted.length - 1; i >= 0; i--) {
+    const g = sorted[i];
+    if (g.result === 'win') {
+      out.totals.wins += 1;
+      streak += 1;
+      if (streak > out.totals.bestStreak) out.totals.bestStreak = streak;
+      out.byLevel[g.level].wins += 1;
+      if (g.moves > 0) {
+        out.byLevel[g.level].fastestWinMoves = minPositive(out.byLevel[g.level].fastestWinMoves, g.moves);
+      }
+    } else if (g.result === 'loss') {
+      out.totals.losses += 1;
+      streak = 0;
+      out.byLevel[g.level].losses += 1;
+    } else {
+      out.totals.draws += 1;
+      streak = 0;
+      out.byLevel[g.level].draws += 1;
+    }
+    out.totals.totalMoves += g.moves;
+    out.totals.totalCaptures += g.captures;
+    out.totals.totalBlunders += g.blunders;
+    out.totals.totalHints += g.hintsUsed;
+    out.totals.totalUndos += g.undosUsed;
+    out.totals.totalTimeSec += g.durationSec;
+  }
+  out.totals.currentStreak = streak;
+  out.games = sorted;
+  return out;
+}
+
+export function evictOldestGame(stats) {
+  const s = sanitizeStats(stats);
+  if (s.games.length === 0) return s;
+  const copy = s.games.slice();
+  const oldest = copy.pop();
+  const ov = foldGameIntoOverflow(s.overflow, oldest);
+  ov.bestStreak = Math.max(ov.bestStreak, s.totals.bestStreak);
+  return recomputeStats(copy, s.resetAt, s.totals.pvpGames, ov);
 }
 
 export function sanitizeStats(raw) {
@@ -38,51 +231,58 @@ export function sanitizeStats(raw) {
   if (!raw || typeof raw !== 'object') return base;
 
   const t = raw.totals && typeof raw.totals === 'object' ? raw.totals : {};
-  for (const k of Object.keys(base.totals)) {
-    base.totals[k] = posInt(t[k]);
-  }
-  if (base.totals.bestStreak < base.totals.currentStreak) {
-    base.totals.bestStreak = base.totals.currentStreak;
-  }
-
-  const bl = raw.byLevel && typeof raw.byLevel === 'object' ? raw.byLevel : {};
-  for (const d of DIFFICULTY_LEVELS) {
-    const src = bl[d.level] || bl[String(d.level)];
-    if (!src || typeof src !== 'object') continue;
-    const fw = posInt(src.fastestWinMoves, 999);
-    base.byLevel[d.level] = {
-      wins: posInt(src.wins),
-      losses: posInt(src.losses),
-      draws: posInt(src.draws),
-      fastestWinMoves: fw > 0 ? fw : null,
-    };
-  }
+  const resetAt = posInt(raw.resetAt, 9e15);
+  const overflow = sanitizeOverflow(raw.overflow);
+  const games = [];
 
   if (Array.isArray(raw.games)) {
     const validResults = new Set(['win', 'loss', 'draw']);
     const validReasons = new Set(['checkmate', 'stalemate', 'repetition', 'insufficient', 'fifty', 'draw']);
-    for (const g of raw.games.slice(0, MAX_RECENT_GAMES)) {
-      if (!g || typeof g !== 'object') continue;
-      if (!validResults.has(g.result)) continue;
+    const seen = new Set();
+    for (const g of raw.games.slice(0, MAX_RECENT_GAMES * 2)) {
+      if (!g || typeof g !== 'object' || !validResults.has(g.result)) continue;
+      const ts = posInt(g.ts, 9e15) || Date.now();
       const lvl = Math.min(DIFFICULTY_LEVELS.length, Math.max(1, posInt(g.level, 20) || 1));
-      base.games.push({
-        ts: posInt(g.ts, 9e15) || Date.now(),
+      const moves = posInt(g.moves, 999);
+      const id = typeof g.id === 'string' && g.id.trim()
+        ? g.id.trim().slice(0, 40)
+        : `legacy-${ts}-${lvl}-${moves}-${g.result}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      games.push({
+        id,
+        ts,
         result: g.result,
         reason: validReasons.has(g.reason) ? g.reason : 'draw',
         level: lvl,
         playerColor: g.playerColor === 'b' ? 'b' : 'w',
-        moves: posInt(g.moves, 999),
+        moves,
         captures: posInt(g.captures, 16),
         blunders: posInt(g.blunders, 999),
         hintsUsed: posInt(g.hintsUsed, 999),
         undosUsed: posInt(g.undosUsed, 999),
         opening: typeof g.opening === 'string' && g.opening ? g.opening.slice(0, 80) : null,
         themeId: typeof g.themeId === 'string' ? g.themeId.slice(0, 40) : 'harry-potter',
+        device: sanitizeDeviceLabel(g.device) || null,
         durationSec: posInt(g.durationSec, 86400),
       });
     }
   }
-  return base;
+
+  // Recompute deterministically from games + overflow; preserve legacy aggregate totals if games was truncated before overflow existed
+  const computed = recomputeStats(games, resetAt, posInt(t.pvpGames), overflow);
+  const rawTotal = posInt(t.wins) + posInt(t.losses) + posInt(t.draws);
+  const compTotal = computed.totals.wins + computed.totals.losses + computed.totals.draws;
+  if (!overflow && rawTotal > compTotal) {
+    for (const k of Object.keys(base.totals)) {
+      computed.totals[k] = posInt(t[k]);
+    }
+    if (computed.totals.bestStreak < computed.totals.currentStreak) {
+      computed.totals.bestStreak = computed.totals.currentStreak;
+    }
+    computed.byLevel = sanitizeByLevel(raw.byLevel);
+  }
+  return computed;
 }
 
 export function recordGame(stats, entry) {
@@ -91,56 +291,89 @@ export function recordGame(stats, entry) {
     s.totals.pvpGames += 1;
     return s;
   }
+  const ts = posInt(entry.ts, 9e15) || Date.now();
   const lvl = Math.min(DIFFICULTY_LEVELS.length, Math.max(1, posInt(entry.level, 20) || 1));
-  const moves = posInt(entry.moves, 999);
-  const captures = posInt(entry.captures, 16);
-  const blunders = posInt(entry.blunders, 999);
-  const hintsUsed = posInt(entry.hintsUsed, 999);
-  const undosUsed = posInt(entry.undosUsed, 999);
-  const durationSec = posInt(entry.durationSec, 86400);
-
-  if (entry.result === 'win') {
-    s.totals.wins += 1;
-    s.totals.currentStreak += 1;
-    if (s.totals.currentStreak > s.totals.bestStreak) s.totals.bestStreak = s.totals.currentStreak;
-    s.byLevel[lvl].wins += 1;
-    if (moves > 0 && (!s.byLevel[lvl].fastestWinMoves || moves < s.byLevel[lvl].fastestWinMoves)) {
-      s.byLevel[lvl].fastestWinMoves = moves;
-    }
-  } else if (entry.result === 'loss') {
-    s.totals.losses += 1;
-    s.totals.currentStreak = 0;
-    s.byLevel[lvl].losses += 1;
-  } else {
-    s.totals.draws += 1;
-    s.totals.currentStreak = 0;
-    s.byLevel[lvl].draws += 1;
-  }
-
-  s.totals.totalMoves += moves;
-  s.totals.totalCaptures += captures;
-  s.totals.totalBlunders += blunders;
-  s.totals.totalHints += hintsUsed;
-  s.totals.totalUndos += undosUsed;
-  s.totals.totalTimeSec += durationSec;
-
-  s.games.unshift({
-    ts: Date.now(),
-    result: entry.result,
+  const game = {
+    id: typeof entry.id === 'string' && entry.id.trim() ? entry.id.trim().slice(0, 40) : makeGameId(ts),
+    ts,
+    result: ['win', 'loss', 'draw'].includes(entry.result) ? entry.result : 'draw',
     reason: entry.reason || 'draw',
     level: lvl,
     playerColor: entry.playerColor === 'b' ? 'b' : 'w',
-    moves,
-    captures,
-    blunders,
-    hintsUsed,
-    undosUsed,
+    moves: posInt(entry.moves, 999),
+    captures: posInt(entry.captures, 16),
+    blunders: posInt(entry.blunders, 999),
+    hintsUsed: posInt(entry.hintsUsed, 999),
+    undosUsed: posInt(entry.undosUsed, 999),
     opening: typeof entry.opening === 'string' && entry.opening ? entry.opening.slice(0, 80) : null,
     themeId: entry.themeId || 'harry-potter',
-    durationSec,
-  });
-  if (s.games.length > MAX_RECENT_GAMES) s.games.length = MAX_RECENT_GAMES;
-  return s;
+    device: sanitizeDeviceLabel(entry.device) || detectDeviceLabel(),
+    durationSec: posInt(entry.durationSec, 86400),
+  };
+  return recomputeStats([game, ...s.games], s.resetAt, s.totals.pvpGames, s.overflow);
+}
+
+/**
+ * Merges local and remote stats deterministically without double-counting games,
+ * respecting the newest resetAt so cleared stats never come back as zombies.
+ */
+export function mergeStats(localRaw, remoteRaw) {
+  const a = sanitizeStats(localRaw);
+  const b = sanitizeStats(remoteRaw);
+  const resetAt = Math.max(a.resetAt, b.resetAt);
+
+  const map = new Map();
+  for (const g of [...a.games, ...b.games]) {
+    if (g.ts <= resetAt) continue;
+    const prev = map.get(g.id);
+    if (!prev || (!prev.device && g.device)) map.set(g.id, g);
+  }
+
+  const aKept = a.resetAt >= resetAt;
+  const bKept = b.resetAt >= resetAt;
+  const ov = mergeOverflow(aKept ? a.overflow : null, bKept ? b.overflow : null);
+  const pvp = Math.max(aKept ? a.totals.pvpGames : 0, bKept ? b.totals.pvpGames : 0);
+
+  return recomputeStats(Array.from(map.values()), resetAt, pvp, ov);
+}
+
+function extractPgnMoves(pgn) {
+  if (typeof pgn !== 'string') return [];
+  return pgn
+    .replace(/^\[.*\]$/gm, ' ')
+    .replace(/\{[^}]*\}/g, ' ')
+    .replace(/\b\d+\.+/g, ' ')
+    .replace(/\b(1-0|0-1|1\/2-1\/2)\b/g, ' ')
+    .replace(/\*/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+/**
+ * Picks the winning savedGame across two devices.
+ * If both are the same game (one PGN is a prefix of the other), picks the longer one
+ * so clock skew between an old PC and a phone cannot roll back recent moves.
+ */
+export function mergeSavedGame(localGame, localAt, remoteGame, remoteAt) {
+  const lAt = posInt(localAt, 9e15);
+  const rAt = posInt(remoteAt, 9e15);
+  if (localGame?.pgn && remoteGame?.pgn && localGame.gameMode === remoteGame.gameMode) {
+    const lm = extractPgnMoves(localGame.pgn);
+    const rm = extractPgnMoves(remoteGame.pgn);
+    const minLen = Math.min(lm.length, rm.length);
+    let samePrefix = minLen > 0;
+    for (let i = 0; i < minLen; i++) {
+      if (lm[i] !== rm[i]) { samePrefix = false; break; }
+    }
+    if (samePrefix && lm.length !== rm.length) {
+      return lm.length > rm.length
+        ? { savedGame: localGame, savedGameUpdatedAt: Math.max(lAt, rAt) }
+        : { savedGame: remoteGame, savedGameUpdatedAt: Math.max(lAt, rAt) };
+    }
+  }
+  if (rAt > lAt) return { savedGame: remoteGame || null, savedGameUpdatedAt: rAt };
+  return { savedGame: localGame || null, savedGameUpdatedAt: lAt };
 }
 
 export function getDerivedMetrics(stats, completedLessons = []) {
@@ -160,6 +393,7 @@ export function getDerivedMetrics(stats, completedLessons = []) {
   }
 
   const openingCounts = new Map();
+  const deviceMap = new Map();
   const white = { wins: 0, total: 0 };
   const black = { wins: 0, total: 0 };
   for (const g of s.games) {
@@ -167,7 +401,17 @@ export function getDerivedMetrics(stats, completedLessons = []) {
     const side = g.playerColor === 'b' ? black : white;
     side.total += 1;
     if (g.result === 'win') side.wins += 1;
+
+    const devName = g.device || 'Anterior / sem tag';
+    let dev = deviceMap.get(devName);
+    if (!dev) { dev = { device: devName, wins: 0, losses: 0, draws: 0, total: 0 }; deviceMap.set(devName, dev); }
+    dev.total += 1;
+    if (g.result === 'win') dev.wins += 1;
+    else if (g.result === 'loss') dev.losses += 1;
+    else dev.draws += 1;
   }
+  const byDevice = Array.from(deviceMap.values()).sort((a, b) => b.total - a.total || a.device.localeCompare(b.device));
+
   let topOpening = null;
   let topCount = 0;
   for (const [name, cnt] of openingCounts.entries()) {
@@ -188,6 +432,7 @@ export function getDerivedMetrics(stats, completedLessons = []) {
     topOpening: topOpening ? { name: topOpening, count: topCount } : null,
     white,
     black,
+    byDevice,
     lessonsDone: Array.isArray(completedLessons) ? completedLessons.length : 0,
     lessonsTotal: LESSONS.length,
   };
@@ -214,7 +459,6 @@ export function generateStatsTips(stats, completedLessons = [], currentLevel = 2
     return tips;
   }
 
-  // 1. Level progression / comfort tip
   const curRow = s.byLevel[currentLevel] || { wins: 0, losses: 0, draws: 0 };
   const curTotal = curRow.wins + curRow.losses + curRow.draws;
   const curMeta = DIFFICULTY_LEVELS.find((d) => d.level === currentLevel);
@@ -242,7 +486,6 @@ export function generateStatsTips(stats, completedLessons = [], currentLevel = 2
     });
   }
 
-  // 2. Hanging pieces / blunder rate
   if (m.avgBlunders >= 1.8) {
     tips.push({
       tone: 'warning',
@@ -257,7 +500,6 @@ export function generateStatsTips(stats, completedLessons = [], currentLevel = 2
     });
   }
 
-  // 3. Hints / coach independence
   if (m.totalGames >= 3 && m.winRate >= 55 && m.avgHints <= 0.5 && coachMode === 'on') {
     tips.push({
       tone: 'accent',
@@ -272,7 +514,6 @@ export function generateStatsTips(stats, completedLessons = [], currentLevel = 2
     });
   }
 
-  // 4. Lessons progress
   if (m.lessonsDone < m.lessonsTotal) {
     tips.push({
       tone: 'info',
@@ -281,7 +522,6 @@ export function generateStatsTips(stats, completedLessons = [], currentLevel = 2
     });
   }
 
-  // 5. Color balance
   if (m.white.total >= 3 && m.black.total >= 3) {
     const wrW = m.white.wins / m.white.total;
     const wrB = m.black.wins / m.black.total;
