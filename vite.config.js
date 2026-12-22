@@ -1,7 +1,10 @@
 import fs from 'node:fs';
-import { defineConfig } from 'vite';
+import { defineConfig, loadEnv } from 'vite';
 
-function readFirebaseAuthDomain() {
+function readFirebaseAuthDomain(mode = 'production') {
+  const env = loadEnv(mode, process.cwd(), 'VITE_');
+  const fromEnv = (env.VITE_FIREBASE_AUTH_DOMAIN || process.env.VITE_FIREBASE_AUTH_DOMAIN || '').trim();
+  if (fromEnv) return /^[a-z0-9.-]+$/i.test(fromEnv) ? fromEnv : '';
   try {
     const src = fs.readFileSync(new URL('./src/engine/firebaseConfig.js', import.meta.url), 'utf8');
     const m = src.match(/authDomain\s*:\s*['"]([^'"]+)['"]/);
@@ -12,12 +15,12 @@ function readFirebaseAuthDomain() {
   }
 }
 
-function productionCspPlugin() {
+function productionCspPlugin(mode) {
   return {
     name: 'xadrez3d-production-csp',
     apply: 'build',
     transformIndexHtml(html) {
-      const authDomain = readFirebaseAuthDomain();
+      const authDomain = readFirebaseAuthDomain(mode);
       const frameSrc = authDomain
         ? `https://accounts.google.com https://${authDomain}`
         : "'none'";
@@ -40,9 +43,9 @@ function productionCspPlugin() {
   };
 }
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   base: './',
-  plugins: [productionCspPlugin()],
+  plugins: [productionCspPlugin(mode)],
   server: {
     host: true,
     port: 5173,
@@ -58,4 +61,4 @@ export default defineConfig({
   worker: {
     format: 'es',
   },
-});
+}));
