@@ -93,14 +93,18 @@ body.perf-low * {
   z-index: 10;
   display: grid;
   grid-template-columns: auto 1fr auto;
+  grid-template-areas:
+    "left center actions"
+    ". captured .";
   align-items: start;
-  gap: 12px;
+  row-gap: 6px;
+  column-gap: 12px;
   pointer-events: none;
 }
 .hud-top > * { pointer-events: auto; }
-.hud-left { justify-self: start; }
-.hud-center { display: flex; flex-direction: column; align-items: center; gap: 6px; min-width: 0; }
-.hud-actions { justify-self: end; display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; justify-content: flex-end; }
+.hud-left { grid-area: left; justify-self: start; }
+.hud-center { grid-area: center; display: flex; flex-direction: column; align-items: center; gap: 6px; min-width: 0; }
+.hud-actions { grid-area: actions; justify-self: end; display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; justify-content: flex-end; }
 
 .theme-pill {
   display: flex;
@@ -162,6 +166,8 @@ body.perf-low * {
 @keyframes pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.45; transform: scale(0.8); } }
 
 .captured-bar {
+  grid-area: captured;
+  justify-self: center;
   display: flex;
   gap: 10px;
   font-size: 15px;
@@ -170,6 +176,7 @@ body.perf-low * {
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.7);
   min-height: 18px;
 }
+.captured-bar:empty { min-height: 0; }
 
 .hud-btn {
   display: inline-flex;
@@ -716,14 +723,75 @@ body.perf-low * {
 }
 
 @media (max-width: 960px) {
-  .hud-top { grid-template-columns: 1fr; gap: 8px; }
-  .hud-left, .hud-center, .hud-actions { justify-self: center; }
+  .hud-top {
+    top: max(8px, env(safe-area-inset-top));
+    left: 8px;
+    right: 8px;
+    grid-template-columns: minmax(0, auto) minmax(0, 1fr);
+    grid-template-areas:
+      "left center"
+      "actions actions"
+      "captured captured";
+    align-items: center;
+    row-gap: 6px;
+    column-gap: 8px;
+  }
+  .hud-left { justify-self: start; min-width: 0; max-width: 49vw; }
+  .hud-center { justify-self: end; min-width: 0; max-width: 100%; align-items: flex-end; gap: 0; }
+  .hud-actions { justify-self: center; gap: 5px; }
+  .captured-bar { font-size: 13px; line-height: 1.1; }
+  .captured-bar:empty { display: none; }
+  .theme-pill {
+    max-width: 100%;
+    padding: 4px 10px 4px 5px;
+    gap: 7px;
+  }
+  .theme-pill img { width: 26px; height: 26px; flex-shrink: 0; }
+  .theme-pill-text { min-width: 0; }
+  .theme-pill-text strong {
+    font-size: 12.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .theme-pill-text small { display: none; }
+  .pill-caret { flex-shrink: 0; font-size: 11px; margin-left: 0; }
+  .status-pill {
+    max-width: 100%;
+    min-height: 30px;
+    padding: 5px 11px;
+    gap: 6px;
+    font-size: 12.5px;
+  }
+  .status-dot { width: 9px; height: 9px; flex-shrink: 0; }
+  #status-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .hud-btn span { display: none; }
-  .hud-btn { padding: 9px 10px; }
+  .hud-btn, .hud-btn.is-icon-only { padding: 7px 9px; border-radius: 10px; }
+  .hud-btn svg { width: 16px; height: 16px; }
+  .hud-bottom-right { bottom: max(10px, env(safe-area-inset-bottom)); right: 10px; }
   .hud-bottom-right .level-chip { display: none; }
+  .hover-pill { bottom: max(10px, env(safe-area-inset-bottom)); left: 10px; padding: 6px 10px; gap: 7px; }
+  .hover-glyph { font-size: 20px; }
   .themes-grid, .gallery-grid { grid-template-columns: 1fr; }
   .stats-kpis { grid-template-columns: repeat(2, 1fr); }
   .stats-two-col { grid-template-columns: 1fr; }
   .history-row { grid-template-columns: 70px 1fr; }
   .history-date { grid-column: 1 / -1; }
+}
+
+@media (max-width: 420px) {
+  .hud-top { row-gap: 5px; column-gap: 6px; }
+  .hud-left { max-width: 48vw; }
+  .theme-pill { min-height: 30px; padding: 3px 8px 3px 4px; gap: 5px; }
+  .theme-pill img { width: 22px; height: 22px; }
+  .theme-pill-text strong { font-size: 11.5px; }
+  .status-pill { min-height: 30px; padding: 4px 9px; gap: 5px; font-size: 11.5px; }
+  .advantage-badge { font-size: 10.5px; padding: 1px 5px; }
+  .hud-actions { gap: 4px; }
+  .hud-btn, .hud-btn.is-icon-only { padding: 7px 8px; }
 }

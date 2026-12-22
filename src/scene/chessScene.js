@@ -525,18 +525,70 @@ export class ChessScene {
     }
   }
 
-  setOrientation(playerColor, animate = true) {
-    this.playerColor = playerColor;
+  _getViewportAspect() {
+    const w = Math.max(1, this.container.clientWidth);
+    const h = Math.max(1, this.container.clientHeight);
+    return w / h;
+  }
+
+  _computeHomeCamera(playerColor = this.playerColor) {
     const sign = playerColor === 'w' ? 1 : -1;
-    // When the board is alone (Classic or "Só o tabuleiro"), center and fill the viewport cleanly
-    // at a steeper angle so ranks and pieces separate better; otherwise frame lower to showcase the panorama.
     const boardOnly = this._isBoardOnlyView();
-    const targetPos = boardOnly
-      ? new THREE.Vector3(0, 9.6, 10.2 * sign)
-      : new THREE.Vector3(0, 5.15, 12.3 * sign);
+    const aspect = this._getViewportAspect();
+    const portrait = Math.min(1, Math.max(0, (1.0 - aspect) / 0.55));
+    const fov = 42 + portrait * 12;
+
+    if (portrait === 0) {
+      return {
+        fov,
+        maxDistance: 19.0,
+        targetPos: boardOnly
+          ? new THREE.Vector3(0, 9.6, 10.2 * sign)
+          : new THREE.Vector3(0, 5.15, 12.3 * sign),
+        targetLook: boardOnly
+          ? new THREE.Vector3(0, 0.0, 0.22 * sign)
+          : new THREE.Vector3(0, 1.1, 0),
+      };
+    }
+
+    const tv = Math.tan((fov * Math.PI) / 360);
+    const minDist = 4.35 / (aspect * tv) + (boardOnly ? 1.6 : 1.8);
+    const baseDist = boardOnly ? Math.hypot(9.6, 10.2 - 0.22) : Math.hypot(5.15, 12.3);
+    const dist = Math.max(baseDist, Math.min(20.5, minDist));
+    const elevDeg = boardOnly ? 43.9 + portrait * 8 : 22.7 + portrait * 23;
+    const elevRad = (elevDeg * Math.PI) / 180;
     const targetLook = boardOnly
       ? new THREE.Vector3(0, 0.0, 0.22 * sign)
-      : new THREE.Vector3(0, 1.1, 0);
+      : new THREE.Vector3(0, 1.1 * (1 - portrait) + 0.1 * portrait, 0.3 * portrait * sign);
+    const targetPos = new THREE.Vector3(
+      0,
+      targetLook.y + Math.sin(elevRad) * dist,
+      targetLook.z + Math.cos(elevRad) * dist * sign
+    );
+
+    return {
+      fov,
+      maxDistance: Math.max(19.0, Math.min(24.0, dist + 3.0)),
+      targetPos,
+      targetLook,
+    };
+  }
+
+  _applyResponsiveCamera() {
+    const aspect = this._getViewportAspect();
+    const { fov, maxDistance } = this._computeHomeCamera(this.playerColor);
+    this.camera.aspect = aspect;
+    this.camera.fov = fov;
+    this.camera.updateProjectionMatrix();
+    if (this.controls) {
+      this.controls.maxDistance = maxDistance;
+    }
+  }
+
+  setOrientation(playerColor, animate = true) {
+    this.playerColor = playerColor;
+    this._applyResponsiveCamera();
+    const { targetPos, targetLook } = this._computeHomeCamera(playerColor);
     if (!animate) {
       this.camera.position.copy(targetPos);
       this.controls.target.copy(targetLook);
@@ -1537,13 +1589,18 @@ export class ChessScene {
       }
     };
 
+    this._lastIsPortrait = this._getViewportAspect() < 1;
     this._onResize = () => {
       if (this._disposed) return;
       const w = Math.max(1, this.container.clientWidth);
       const h = Math.max(1, this.container.clientHeight);
-      this.camera.aspect = w / h;
-      this.camera.updateProjectionMatrix();
+      const isPortrait = w / h < 1;
+      this._applyResponsiveCamera();
       this.renderer.setSize(w, h);
+      if (isPortrait !== this._lastIsPortrait) {
+        this._lastIsPortrait = isPortrait;
+        this.setOrientation(this.playerColor, false);
+      }
     };
 
     el.addEventListener('pointerdown', this._onPointerDown);
