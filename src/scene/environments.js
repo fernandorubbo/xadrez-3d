@@ -48,20 +48,48 @@ function makeBrazier(scale, stoneMat, metalMat, flameHex, glowTex, phase) {
   return { group: g, flame, sprite, scale, phase };
 }
 
+function makeWesternLantern(scale, brassMat, ironMat, glowTex, phase) {
+  const g = new THREE.Group();
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(0.16 * scale, 0.21 * scale, 0.14 * scale, 10), brassMat);
+  base.position.y = 0.07 * scale;
+  g.add(base);
+  const glass = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.12 * scale, 0.13 * scale, 0.28 * scale, 10),
+    new THREE.MeshBasicMaterial({ color: 0xffe49e, transparent: true, opacity: 0.72 })
+  );
+  glass.position.y = 0.28 * scale;
+  g.add(glass);
+  const flame = new THREE.Mesh(new THREE.ConeGeometry(0.065 * scale, 0.18 * scale, 6), new THREE.MeshBasicMaterial({ color: 0xffd26a }));
+  flame.position.y = 0.27 * scale;
+  g.add(flame);
+  const cap = new THREE.Mesh(new THREE.ConeGeometry(0.19 * scale, 0.14 * scale, 10), ironMat);
+  cap.position.y = 0.48 * scale;
+  g.add(cap);
+  const bail = new THREE.Mesh(new THREE.TorusGeometry(0.14 * scale, 0.015 * scale, 6, 12, Math.PI), ironMat);
+  bail.position.y = 0.50 * scale;
+  g.add(bail);
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0.85 }));
+  sprite.position.y = 0.28 * scale;
+  sprite.scale.set(1.25 * scale, 1.35 * scale, 1);
+  g.add(sprite);
+  return { group: g, flame, sprite, scale, phase };
+}
+
 function buildBoard(theme) {
   const env = theme.environment;
   const isHP = theme.id === 'harry-potter';
+  const isWestern = theme.id === 'faroeste';
   const group = new THREE.Group();
   group.name = 'chess-board';
 
-  const lightMaps = getStoneMaps(theme.factions.w.textureStyle, 11);
+  const lightMaps = getStoneMaps(isWestern ? 'sandstone' : theme.factions.w.textureStyle, 11);
   const darkMaps = getStoneMaps(theme.factions.b.textureStyle === 'forged-iron' ? 'basalt' : theme.factions.b.textureStyle, 29);
 
   const lightMat = new THREE.MeshStandardMaterial({
-    color: env.lightTile, map: lightMaps.map, bumpMap: lightMaps.bumpMap, bumpScale: 0.012, roughness: 0.34, metalness: 0.06,
+    color: env.lightTile, map: lightMaps.map, bumpMap: lightMaps.bumpMap, bumpScale: 0.012, roughness: isWestern ? 0.46 : 0.34, metalness: 0.05,
   });
   const darkMat = new THREE.MeshStandardMaterial({
-    color: env.darkTile, map: darkMaps.map, bumpMap: darkMaps.bumpMap, bumpScale: 0.015, roughness: 0.4, metalness: 0.14,
+    color: env.darkTile, map: darkMaps.map, bumpMap: darkMaps.bumpMap, bumpScale: 0.015, roughness: isWestern ? 0.5 : 0.4, metalness: isWestern ? 0.1 : 0.14,
   });
 
   const tileGeo = new THREE.BoxGeometry(TILE_SIZE * 0.988, 0.16, TILE_SIZE * 0.988);
@@ -81,14 +109,14 @@ function buildBoard(theme) {
 
   const grout = new THREE.Mesh(
     new THREE.BoxGeometry(8.08, 0.15, 8.08),
-    new THREE.MeshStandardMaterial({ color: 0x16161a, roughness: 0.9 })
+    new THREE.MeshStandardMaterial({ color: isWestern ? 0x26170e : 0x16161a, roughness: 0.9 })
   );
   grout.position.y = -0.085;
   grout.receiveShadow = true;
   group.add(grout);
 
   const frameMat = new THREE.MeshStandardMaterial({
-    color: env.frameColor, bumpMap: darkMaps.bumpMap, bumpScale: 0.02, roughness: 0.56, metalness: 0.2,
+    color: env.frameColor, bumpMap: darkMaps.bumpMap, bumpScale: 0.022, roughness: isWestern ? 0.64 : 0.56, metalness: isWestern ? 0.12 : 0.2,
   });
   const metalMat = new THREE.MeshStandardMaterial({ color: env.frameMetal, roughness: 0.3, metalness: 0.8 });
 
@@ -123,22 +151,26 @@ function buildBoard(theme) {
     group.add(m);
   }
 
-  // Sculpted glowing miniature corner braziers (gold on White side, emerald/ember on Black side)
+  // Sculpted glowing corner accents (brass kerosene lanterns for Western; braziers for fantasy)
   const warmGlow = getGlowTexture('rgba(255,238,180,1)', 'rgba(255,155,40,0.45)');
   const darkGlow = isHP
     ? getGlowTexture('rgba(160,255,215,1)', 'rgba(30,220,145,0.45)')
     : getGlowTexture('rgba(255,190,110,1)', 'rgba(255,75,18,0.5)');
   const cornerFlames = [];
   let ci = 0;
+  const westernBrass = isWestern ? new THREE.MeshStandardMaterial({ color: 0xc9964c, metalness: 0.84, roughness: 0.28 }) : null;
+  const westernIron = isWestern ? new THREE.MeshStandardMaterial({ color: 0x2b2420, metalness: 0.78, roughness: 0.42 }) : null;
   for (const sx of [-4.4, 4.4]) {
     for (const sz of [-4.4, 4.4]) {
       const isDarkSide = sz < 0;
-      const br = makeBrazier(
-        0.72, frameMat, metalMat,
-        isDarkSide ? (isHP ? 0x3ef0a8 : 0xff7626) : 0xffcb66,
-        isDarkSide ? darkGlow : warmGlow,
-        ci++ * 1.4
-      );
+      const br = isWestern
+        ? makeWesternLantern(0.82, westernBrass, westernIron, warmGlow, ci++ * 1.4)
+        : makeBrazier(
+          0.72, frameMat, metalMat,
+          isDarkSide ? (isHP ? 0x3ef0a8 : 0xff7626) : 0xffcb66,
+          isDarkSide ? darkGlow : warmGlow,
+          ci++ * 1.4
+        );
       br.group.position.set(sx, 0.02, sz);
       group.add(br.group);
       cornerFlames.push(br);
@@ -161,15 +193,15 @@ function buildBoard(theme) {
     rEast.rotation.x = -Math.PI / 2; rEast.position.set(4.36, 0.028, (3.5 - i) * TILE_SIZE); group.add(rEast);
   }
 
-  // Two-tier carved stone dais plinth
+  // Two-tier carved plinth (weathered frontier timber table for Western, carved stone dais for fantasy)
   const plinth1 = new THREE.Mesh(
     new THREE.BoxGeometry(10.1, 0.36, 10.1),
-    new THREE.MeshStandardMaterial({ color: 0x222026, roughness: 0.72, metalness: 0.14 })
+    new THREE.MeshStandardMaterial({ color: isWestern ? 0x3b2416 : 0x222026, roughness: 0.76, metalness: isWestern ? 0.06 : 0.14 })
   );
   plinth1.position.y = -0.39; plinth1.receiveShadow = true; group.add(plinth1);
   const plinth2 = new THREE.Mesh(
     new THREE.BoxGeometry(11.0, 0.24, 11.0),
-    new THREE.MeshStandardMaterial({ color: 0x1a191e, roughness: 0.78 })
+    new THREE.MeshStandardMaterial({ color: isWestern ? 0x2c1a0f : 0x1a191e, roughness: 0.82 })
   );
   plinth2.position.y = -0.68; plinth2.receiveShadow = true; group.add(plinth2);
 
@@ -667,6 +699,192 @@ function buildPelennorHorizon(group) {
   };
 }
 
+function buildMonumentValley(group) {
+  // 1. Seamless 360-degree Monument Valley golden-sunset canyon panorama
+  // Framed at y=1.4 so the iconic red-rock mesas and sunset sky sit cleanly behind the board even from the elevated camera!
+  addPanoramicCylinder(group, './themes/faroeste/backdrop-pano.jpg', {
+    radius: 32, height: 24, y: 1.4, repeatX: 2, mirror: true, rotY: Math.PI * 0.5, tint: 0xffefe0, fallbackColor: 0x3b2016,
+  });
+
+  // Warm sunset-twilight dome overhead
+  const skyCap = new THREE.Mesh(
+    new THREE.SphereGeometry(36, 24, 10, 0, Math.PI * 2, 0, Math.PI * 0.44),
+    new THREE.MeshBasicMaterial({ color: 0x522d31, side: THREE.BackSide, fog: false })
+  );
+  skyCap.position.y = 7.2;
+  group.add(skyCap);
+
+  const woodMaps = getStoneMaps('sandstone', 91);
+  const darkWoodMat = new THREE.MeshStandardMaterial({ color: 0x4b2f1d, map: woodMaps.map, bumpMap: woodMaps.bumpMap, bumpScale: 0.03, roughness: 0.78, metalness: 0.04 });
+  const railWoodMat = new THREE.MeshStandardMaterial({ color: 0x5c3a23, bumpMap: woodMaps.bumpMap, bumpScale: 0.025, roughness: 0.74, metalness: 0.04 });
+  const brassMat = new THREE.MeshStandardMaterial({ color: 0xc9964c, metalness: 0.84, roughness: 0.28 });
+  const ironMat = new THREE.MeshStandardMaterial({ color: 0x2b2420, metalness: 0.78, roughness: 0.42 });
+  const cactusMat = new THREE.MeshStandardMaterial({ color: 0x384d2d, roughness: 0.86, metalness: 0.02 });
+  const warmGlow = getGlowTexture('rgba(255,238,185,1)', 'rgba(255,152,48,0.48)');
+
+  // 2. Elevated weathered frontier wooden veranda deck beneath the board table
+  const deck = new THREE.Mesh(
+    new THREE.CylinderGeometry(7.9, 8.35, 0.65, 48),
+    darkWoodMat
+  );
+  deck.position.y = -0.82;
+  deck.receiveShadow = true;
+  group.add(deck);
+
+  const deckRim = new THREE.Mesh(
+    new THREE.TorusGeometry(7.94, 0.075, 8, 56),
+    ironMat
+  );
+  deckRim.rotation.x = Math.PI / 2;
+  deckRim.position.y = -0.5;
+  group.add(deckRim);
+
+  const brassBand = new THREE.Mesh(
+    new THREE.TorusGeometry(8.16, 0.042, 8, 56),
+    brassMat
+  );
+  brassBand.rotation.x = Math.PI / 2;
+  brassBand.position.y = -0.78;
+  group.add(brassBand);
+
+  // 3. Desert floor & veranda planks plane
+  const floor = new THREE.Mesh(
+    new THREE.CircleGeometry(36, 56),
+    new THREE.MeshBasicMaterial({ map: getChamberFloorTexture('faroeste') })
+  );
+  floor.rotation.x = -Math.PI / 2;
+  floor.position.y = -1.16;
+  group.add(floor);
+
+  // 4. 4 weathered timber veranda posts on the outer left/right flanks with gently swaying brass kerosene lanterns
+  // (leaves the central Monument Valley sunset mesas completely unobstructed!)
+  const hangingLanterns = [];
+  let li = 0;
+  for (const angle of [-Math.PI * 0.14, Math.PI * 0.14, Math.PI * 0.86, Math.PI * 1.14]) {
+    const r = 15.0;
+    const px = Math.cos(angle) * r;
+    const pz = Math.sin(angle) * r;
+    const post = new THREE.Group();
+    post.position.set(px, -1.12, pz);
+
+    const base = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.5, 0.95), ironMat);
+    base.position.y = 0.25; post.add(base);
+    const beam = new THREE.Mesh(new THREE.BoxGeometry(0.56, 11.2, 0.56), darkWoodMat);
+    beam.position.y = 5.8; post.add(beam);
+
+    // Horizontal bracket arm pointing inward toward the veranda
+    const inwardYaw = Math.atan2(-px, -pz);
+    const arm = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.18, 1.85), railWoodMat);
+    arm.position.set(Math.sin(inwardYaw) * 0.9, 5.2, Math.cos(inwardYaw) * 0.9);
+    arm.rotation.y = inwardYaw;
+    post.add(arm);
+
+    const pivot = new THREE.Group();
+    pivot.position.set(Math.sin(inwardYaw) * 1.55, 5.1, Math.cos(inwardYaw) * 1.55);
+    const chain = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.55, 6), ironMat);
+    chain.position.y = -0.28; pivot.add(chain);
+
+    const lan = makeWesternLantern(1.45, brassMat, ironMat, warmGlow, li++ * 1.3);
+    lan.group.position.y = -1.2;
+    pivot.add(lan.group);
+    post.add(pivot);
+    hangingLanterns.push({ pivot, lan, phase: li * 1.1 });
+
+    group.add(post);
+  }
+
+  // 4b. 8 weathered frontier veranda railing posts with warm kerosene lanterns ringing the terrace (r=10.6)
+  const deckLanterns = [];
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2 + Math.PI / 8;
+    const r = 10.6;
+    const pGroup = new THREE.Group();
+    pGroup.position.set(Math.cos(a) * r, -1.12, Math.sin(a) * r);
+    const stub = new THREE.Mesh(new THREE.BoxGeometry(0.32, 1.35, 0.32), darkWoodMat);
+    stub.position.y = 0.68; pGroup.add(stub);
+    const cap = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.10, 0.42), ironMat);
+    cap.position.y = 1.38; pGroup.add(cap);
+    const lan = makeWesternLantern(1.18, brassMat, ironMat, warmGlow, i * 1.15);
+    lan.group.position.y = 1.43;
+    pGroup.add(lan.group);
+    group.add(pGroup);
+    deckLanterns.push(lan);
+  }
+
+  // 5. Sculpted 3D saguaro cacti on the outer desert flanks for subtle 3D parallax
+  const makeSaguaro = (x, z, scale = 1.0, rotY = 0) => {
+    const c = new THREE.Group();
+    c.position.set(x, -1.12, z);
+    c.rotation.y = rotY;
+    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.24 * scale, 0.30 * scale, 4.4 * scale, 9), cactusMat);
+    trunk.position.y = 2.2 * scale; c.add(trunk);
+    const cap = new THREE.Mesh(new THREE.SphereGeometry(0.24 * scale, 8, 6), cactusMat);
+    cap.position.y = 4.4 * scale; c.add(cap);
+    const armL1 = new THREE.Mesh(new THREE.CylinderGeometry(0.17 * scale, 0.19 * scale, 0.95 * scale, 8), cactusMat);
+    armL1.rotation.z = Math.PI / 2; armL1.position.set(-0.55 * scale, 2.3 * scale, 0); c.add(armL1);
+    const armL2 = new THREE.Mesh(new THREE.CylinderGeometry(0.16 * scale, 0.18 * scale, 1.65 * scale, 8), cactusMat);
+    armL2.position.set(-0.95 * scale, 3.05 * scale, 0); c.add(armL2);
+    const armR1 = new THREE.Mesh(new THREE.CylinderGeometry(0.16 * scale, 0.18 * scale, 0.85 * scale, 8), cactusMat);
+    armR1.rotation.z = Math.PI / 2; armR1.position.set(0.5 * scale, 1.75 * scale, 0); c.add(armR1);
+    const armR2 = new THREE.Mesh(new THREE.CylinderGeometry(0.15 * scale, 0.17 * scale, 1.35 * scale, 8), cactusMat);
+    armR2.position.set(0.86 * scale, 2.38 * scale, 0); c.add(armR2);
+    group.add(c);
+  };
+  makeSaguaro(-18.5, -10.5, 1.15, 0.4);
+  makeSaguaro(19.2, -9.2, 1.0, -0.6);
+  makeSaguaro(-17.8, 12.0, 0.95, 1.2);
+  makeSaguaro(18.6, 11.4, 1.1, -1.4);
+
+  // Warm golden desert sunset bounce lights (auto-disabled in Low mode)
+  const sunsetLight = new THREE.PointLight(0xffa74d, 34, 34, 1.3);
+  sunsetLight.position.set(-7.5, 6.2, -11.5);
+  group.add(sunsetLight);
+  const lanternFill = new THREE.PointLight(0xffcb78, 24, 28, 1.35);
+  lanternFill.position.set(7.5, 5.2, 9.5);
+  group.add(lanternFill);
+
+  // 6. Golden sunlit desert dust motes drifting across the canyon breeze
+  const dustCount = 95;
+  const dustPos = new Float32Array(dustCount * 3);
+  for (let i = 0; i < dustCount; i++) {
+    dustPos[i * 3] = (Math.random() - 0.5) * 28;
+    dustPos[i * 3 + 1] = 0.2 + Math.random() * 9.5;
+    dustPos[i * 3 + 2] = (Math.random() - 0.5) * 26;
+  }
+  const dustGeo = new THREE.BufferGeometry();
+  dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPos, 3));
+  group.add(new THREE.Points(dustGeo, new THREE.PointsMaterial({
+    color: 0xf9cf80, size: 0.11, transparent: true, opacity: 0.72, depthWrite: false, blending: THREE.AdditiveBlending,
+  })));
+
+  return (time, dt, { inCheck = false } = {}) => {
+    sunsetLight.intensity = (inCheck ? 42 : 34) + Math.sin(time * 2.1) * 2.5;
+    lanternFill.intensity = 24 + Math.cos(time * 4.6) * 2.0;
+
+    for (const h of hangingLanterns) {
+      h.pivot.rotation.z = Math.sin(time * 1.15 + h.phase) * 0.045;
+      h.pivot.rotation.x = Math.cos(time * 0.85 + h.phase) * 0.025;
+      const flick = 0.9 + Math.sin(time * 7.2 + h.lan.phase) * 0.09;
+      h.lan.flame.scale.set(1, flick, 1);
+      h.lan.sprite.scale.set(1.25 * h.lan.scale * flick, 1.35 * h.lan.scale * flick, 1);
+    }
+    for (const dl of deckLanterns) {
+      const flick = 0.9 + Math.sin(time * 6.8 + dl.phase) * 0.09;
+      dl.flame.scale.set(1, flick, 1);
+      dl.sprite.scale.set(1.25 * dl.scale * flick, 1.35 * dl.scale * flick, 1);
+    }
+
+    const dp = dustGeo.attributes.position.array;
+    for (let i = 0; i < dustCount; i++) {
+      dp[i * 3] += dt * (0.38 + (i % 4) * 0.08);
+      dp[i * 3 + 1] += Math.sin(time * 0.8 + i) * dt * 0.12;
+      if (dp[i * 3] > 14) dp[i * 3] = -14;
+      if (dp[i * 3 + 1] < 0.2) dp[i * 3 + 1] = 9.0;
+    }
+    dustGeo.attributes.position.needsUpdate = true;
+  };
+}
+
 export function createEnvironment(theme, { showEnvironment = true } = {}) {
   const root = new THREE.Group();
   root.name = `env-${theme.id}`;
@@ -693,7 +911,9 @@ export function createEnvironment(theme, { showEnvironment = true } = {}) {
       ? buildSplitHorizon(worldGroup)
       : envType === 'pelennor-horizon'
         ? buildPelennorHorizon(worldGroup)
-        : buildGothicChamber(worldGroup);
+        : envType === 'monument-valley'
+          ? buildMonumentValley(worldGroup)
+          : buildGothicChamber(worldGroup);
   };
 
   const setEnvironmentVisible = (visible) => {

@@ -91,6 +91,8 @@ export function getStoneMaps(style, seed = 42) {
   const presets = {
     alabaster:     { base: '#e8e0cf', vein: 'rgba(130, 114, 86, 0.22)', speck: 'rgba(110,95,70,0.08)', dark: false, embers: false },
     'pearl-marble':{ base: '#f2eee4', vein: 'rgba(195, 170, 108, 0.24)', speck: 'rgba(150,145,135,0.07)', dark: false, embers: false },
+    'desert-bone': { base: '#f0e4cc', vein: 'rgba(165, 125, 76, 0.20)', speck: 'rgba(145,108,65,0.08)', dark: false, embers: false },
+    sandstone:     { base: '#e2c596', vein: 'rgba(148, 92, 46, 0.24)', speck: 'rgba(160,104,54,0.10)', dark: false, embers: false },
     basalt:        { base: '#30343b', vein: 'rgba(12, 14, 18, 0.42)', speck: 'rgba(160,170,185,0.07)', dark: true, embers: false },
     'forged-iron': { base: '#282a2f', vein: 'rgba(10, 10, 12, 0.5)', speck: 'rgba(180,185,195,0.09)', dark: true, embers: true },
     'gothic-wall': { base: '#2a2d34', vein: 'rgba(10, 12, 16, 0.45)', speck: 'rgba(140,145,155,0.06)', dark: true, embers: false },
@@ -332,6 +334,69 @@ export function getChamberFloorTexture(themeId = 'harry-potter') {
     gg.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = gg;
     ctx.fillRect(0, 0, size, size);
+  } else if (themeId === 'faroeste') {
+    // Monument Valley warm terracotta red desert earth & canyon floor
+    const rg = ctx.createRadialGradient(cx, cy, 45, cx, cy, 256);
+    rg.addColorStop(0.0, '#784628');
+    rg.addColorStop(0.42, '#6c3b20');
+    rg.addColorStop(0.75, '#4d2616');
+    rg.addColorStop(1.0, '#2e160d');
+    ctx.fillStyle = rg;
+    ctx.fillRect(0, 0, size, size);
+
+    // Organic terracotta desert earth variation & dry scrub shadows
+    for (let i = 0; i < 320; i++) {
+      const x = rand() * size;
+      const y = rand() * size;
+      const r = 6 + rand() * 24;
+      const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+      g.addColorStop(0, rand() > 0.45 ? 'rgba(222, 146, 82, 0.14)' : 'rgba(34, 14, 7, 0.18)');
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(x - r, y - r, r * 2, r * 2);
+    }
+
+    // Finely scaled weathered frontier wooden veranda deck (matches r ~ 11.2 in world space)
+    const deckR = 88;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, deckR, 0, Math.PI * 2);
+    ctx.clip();
+    ctx.fillStyle = '#4a2e1d';
+    ctx.fillRect(cx - deckR, cy - deckR, deckR * 2, deckR * 2);
+    for (let y = cy - deckR; y < cy + deckR; y += 7) {
+      ctx.fillStyle = rand() > 0.5 ? 'rgba(102, 65, 38, 0.34)' : 'rgba(36, 20, 11, 0.28)';
+      ctx.fillRect(cx - deckR, y, deckR * 2, 6);
+      ctx.strokeStyle = 'rgba(20, 10, 5, 0.75)';
+      ctx.lineWidth = 1.0;
+      ctx.beginPath();
+      ctx.moveTo(cx - deckR, y);
+      ctx.lineTo(cx + deckR, y);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // Decorative aged brass compass ring around veranda edge
+    for (const rr of [deckR, deckR + 4]) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, rr, 0, Math.PI * 2);
+      ctx.strokeStyle = rr === deckR ? 'rgba(218, 162, 86, 0.65)' : 'rgba(42, 24, 14, 0.7)';
+      ctx.lineWidth = rr === deckR ? 2.6 : 2.0;
+      ctx.stroke();
+    }
+
+    // 8 baked warm golden kerosene lantern light pools ringing the veranda
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2 + Math.PI / 8;
+      const px = cx + Math.cos(a) * 86;
+      const py = cy + Math.sin(a) * 86;
+      const lg = ctx.createRadialGradient(px, py, 2, px, py, 52);
+      lg.addColorStop(0, 'rgba(255, 194, 92, 0.34)');
+      lg.addColorStop(0.5, 'rgba(240, 130, 42, 0.12)');
+      lg.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = lg;
+      ctx.fillRect(px - 52, py - 52, 104, 104);
+    }
   } else {
     // RoP: split golden-sunlit water (+Y = South/White) vs dark obsidian lava-lit water (-Y = North/Black)
     const grad = ctx.createLinearGradient(0, 0, 0, size);

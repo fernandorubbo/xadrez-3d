@@ -470,8 +470,8 @@ export class ChessScene {
       }
     };
 
-    // Only download assets for the active piece style on theme load (skipped for Classic theme)
-    if (!theme.isClassic) {
+    // Only download assets for the active piece style on theme load (skipped for Classic / procedural Luxury Staunton)
+    if (!theme.isClassic && theme.pieceModel !== 'luxury-staunton') {
       if (this.pieceStyle === 'standee') {
         preloadThemeCutouts(theme, this._swapIfMatching);
       } else {
@@ -484,7 +484,7 @@ export class ChessScene {
     const next = style === '3d' ? '3d' : 'standee';
     if (this.pieceStyle === next) return;
     this.pieceStyle = next;
-    if (!this.theme || this._isBusy || this.theme.isClassic) return;
+    if (!this.theme || this._isBusy || this.theme.isClassic || this.theme.pieceModel === 'luxury-staunton') return;
     this._rebuildCurrentPieces();
     disposeStyleAssets(this.theme.id, next === '3d' ? 'standee' : '3d');
     if (this._swapIfMatching) {
@@ -905,7 +905,9 @@ export class ChessScene {
       const isFloating = pieceSpec.moveStyle === 'bishop_float' || move.piece === 'q';
       const isDementor = pieceSpec.archetype === 'hp_b_pawn';
       const wispColor = isDementor ? 0x6ba89e : attFac.vfxColor;
-      const dustColor = this.theme.id !== 'harry-potter' && move.color === 'b' ? 0x5c534c : 0xd8cfbe;
+      const dustColor = this.theme.id === 'faroeste'
+        ? 0xd6a167
+        : (this.theme.id !== 'harry-potter' && move.color === 'b' ? 0x5c534c : 0xd8cfbe);
       const steps = Math.max(2, Math.round(segDist * (move.piece === 'p' ? 2.4 : 1.6)));
       let lastFxBucket = -1;
 
@@ -987,6 +989,54 @@ export class ChessScene {
       this.scene.remove(victim);
       disposePieceInstance(victim);
       this.pieces.delete(capturedSq);
+    } else if (victim && pieceSpec.attackStyle === 'western_duel') {
+      // Classy tactile Spaghetti Western showdown capture: close in, brief tension lean, punchy impact + desert dust burst
+      const unitDir = dir.length() > 0.001 ? dir.clone().normalize() : new THREE.Vector3(0, 0, -1);
+      const stopDist = Math.min(dist, 0.92);
+      const engagePos = victimPos.clone().addScaledVector(unitDir, -stopDist);
+      if (engagePos.distanceTo(fromPos) > 0.15) {
+        await moveSegment(fromPos, engagePos);
+      }
+      if (camPromise) await camPromise;
+
+      const am = cfg.attackMult;
+      const attBody = attacker.userData.rig.body;
+      const vicBody = victim.userData.rig.body;
+      // Showdown wind-up lean back -> forceful lunge strike
+      await runTween(0.16 * am, (t) => {
+        const e = easeOutCubic(t);
+        attBody.rotation.x = -0.22 * e;
+        attacker.position.lerpVectors(engagePos, engagePos.clone().addScaledVector(unitDir, -0.14), e);
+      });
+      this.sound?.playAttack(move.piece, 'western_duel', move.color);
+      const windPos = attacker.position.clone();
+      await runTween(0.14 * am, (t) => {
+        const e = easeInOutCubic(t);
+        attBody.rotation.x = -0.22 + 0.44 * e;
+        attacker.position.lerpVectors(windPos, victimPos.clone().addScaledVector(unitDir, -0.24), e);
+      });
+
+      this._shake = Math.max(this._shake, 0.09);
+      this.effects.spawnShockwave(victimPos, attFac.vfxColor, { maxR: 1.65, duration: 0.45 });
+      this.effects.spawnDustPuff(victimPos, 0xd9a466, { count: 14, scale: 0.22, duration: 0.72 });
+      this.effects.spawnImpactSparks(victimPos.clone().add(new THREE.Vector3(0, 0.55, 0)), attFac.vfxColor, attFac.vfxSecondary, { count: 18, speed: 3.4 });
+
+      // Victim topples backward into the desert dust and fades out
+      const vicStart = victim.position.clone();
+      const vicEnd = vicStart.clone().addScaledVector(unitDir, 0.48);
+      await runTween(0.32 * am, (t) => {
+        const e = easeOutCubic(t);
+        victim.position.lerpVectors(vicStart, vicEnd, e);
+        vicBody.rotation.x = 1.38 * e;
+        victim.scale.setScalar(Math.max(0.01, 1 - Math.max(0, (t - 0.45) / 0.55)));
+        attBody.rotation.x = 0.22 * (1 - e);
+      });
+      this.scene.remove(victim);
+      disposePieceInstance(victim);
+      this.pieces.delete(capturedSq);
+
+      await moveSegment(attacker.position.clone(), toPos);
+      resetPiecePose(attacker);
     } else if (victim) {
       const arch = pieceSpec.archetype;
       const isWandCaster = WAND_CASTERS.has(arch);

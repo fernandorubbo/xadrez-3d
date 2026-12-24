@@ -258,22 +258,28 @@ export class SoundEngine {
     src.stop(t0 + dur + 0.04);
   }
 
-  /** Gentle breathy pastoral tin-whistle note (for 'fellowship' theme). */
-  _whistle(freq, dur, { gain = 0.045, delay = 0, dest = this.ambientGain } = {}) {
+  /** Gentle breathy pastoral tin-whistle note (for 'fellowship' & 'western' themes). */
+  _whistle(freq, dur, { gain = 0.045, delay = 0, glideTo = null, dest = this.ambientGain } = {}) {
     if (!this.ctx || !dest) return;
     const t0 = this.ctx.currentTime + delay;
     const osc = this.ctx.createOscillator();
     osc.type = 'sine';
     osc.frequency.setValueAtTime(freq, t0);
+    if (glideTo !== null) {
+      osc.frequency.exponentialRampToValueAtTime(Math.max(40, glideTo), t0 + dur * 0.65);
+    }
     const over = this.ctx.createOscillator();
     over.type = 'triangle';
     over.frequency.setValueAtTime(freq * 2, t0);
+    if (glideTo !== null) {
+      over.frequency.exponentialRampToValueAtTime(Math.max(80, glideTo * 2), t0 + dur * 0.65);
+    }
     const overG = this.ctx.createGain();
     overG.gain.value = 0.14;
     const vib = this.ctx.createOscillator();
     vib.frequency.value = 5.4;
     const vibG = this.ctx.createGain();
-    vibG.gain.value = freq * 0.006;
+    vibG.gain.value = freq * 0.0065;
     vib.connect(vibG); vibG.connect(osc.frequency);
     const g = this.ctx.createGain();
     g.gain.setValueAtTime(0.0008, t0);
@@ -285,40 +291,70 @@ export class SoundEngine {
     this._noise(dur * 0.85, { filterType: 'bandpass', freq: freq * 1.8, q: 5.5, gain: gain * 0.16, delay, dest });
   }
 
+  /** Warm Spaghetti Western plucked acoustic guitar / twang string note. */
+  _guitarPluck(freq, dur = 1.6, { gain = 0.055, delay = 0, dest = this.ambientGain, wet = 0.45 } = {}) {
+    if (!this.ctx || !dest) return;
+    const t0 = this.ctx.currentTime + delay;
+    const o1 = this.ctx.createOscillator();
+    const o2 = this.ctx.createOscillator();
+    o1.type = 'sawtooth'; o1.frequency.setValueAtTime(freq, t0);
+    o2.type = 'triangle'; o2.frequency.setValueAtTime(freq * 1.002, t0);
+    const filt = this.ctx.createBiquadFilter();
+    filt.type = 'lowpass';
+    filt.frequency.setValueAtTime(Math.min(4800, freq * 7.5), t0);
+    filt.frequency.exponentialRampToValueAtTime(Math.max(240, freq * 1.45), t0 + dur * 0.85);
+    filt.Q.value = 1.6;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.0005, t0);
+    g.gain.linearRampToValueAtTime(gain, t0 + 0.009);
+    g.gain.exponentialRampToValueAtTime(0.0005, t0 + dur);
+    o1.connect(filt); o2.connect(filt);
+    filt.connect(g); g.connect(dest);
+    if (wet > 0 && this.reverbSend && dest === this.sfxGain) {
+      const wg = this.ctx.createGain();
+      wg.gain.value = wet * this.sfxVolume;
+      g.connect(wg); wg.connect(this.reverbSend);
+    }
+    o1.start(t0); o2.start(t0);
+    o1.stop(t0 + dur + 0.05); o2.stop(t0 + dur + 0.05);
+  }
+
   _startAmbient() {
     if (!this.ctx || !this.ambientGain) return;
     if (this.profile === 'classic') return; // Clean quiet club mood for Classic theme
     const now = this.ctx.currentTime;
     const isMagic = this.profile === 'magical';
     const isFellowship = this.profile === 'fellowship';
+    const isWestern = this.profile === 'western';
 
     // 1. Soft hall air / canyon wind bed with gentle LFO sweep
     const windSrc = this.ctx.createBufferSource();
     windSrc.buffer = this.noiseBuffer;
     windSrc.loop = true;
     const windFilt = this.ctx.createBiquadFilter();
-    windFilt.type = 'lowpass';
-    windFilt.frequency.value = isMagic ? 220 : 190;
+    windFilt.type = isWestern ? 'bandpass' : 'lowpass';
+    windFilt.frequency.value = isWestern ? 340 : (isMagic ? 220 : 190);
+    if (isWestern) windFilt.Q.value = 1.4;
     const windLfo = this.ctx.createOscillator();
-    windLfo.frequency.value = isMagic ? 0.11 : 0.08;
+    windLfo.frequency.value = isWestern ? 0.09 : (isMagic ? 0.11 : 0.08);
     const windLfoG = this.ctx.createGain();
-    windLfoG.gain.value = 55;
+    windLfoG.gain.value = isWestern ? 95 : 55;
     windLfo.connect(windLfoG); windLfoG.connect(windFilt.frequency);
     const windG = this.ctx.createGain();
     windG.gain.setValueAtTime(0.001, now);
-    windG.gain.linearRampToValueAtTime(isMagic ? 0.12 : 0.16, now + 2.0);
+    windG.gain.linearRampToValueAtTime(isWestern ? 0.11 : (isMagic ? 0.12 : 0.16), now + 2.0);
     windSrc.connect(windFilt); windFilt.connect(windG); windG.connect(this.ambientGain);
     windSrc.start(now); windLfo.start(now);
     this._ambientNodes.push(windSrc, windLfo, windG);
 
-    // 2. Warm continuous detuned string/cello drone (D minor for magical, D/A fifth for fellowship, B/D Phrygian fifth for epic)
-    const droneFreqs = (isMagic || isFellowship) ? [73.42, 110.0, 146.83] : [61.74, 92.5, 123.47];
+    // 2. Warm continuous detuned string/cello drone (D minor for magical/western, D/A fifth for fellowship, B/D Phrygian fifth for epic)
+    const droneFreqs = (isMagic || isFellowship || isWestern) ? [73.42, 110.0, 146.83] : [61.74, 92.5, 123.47];
     const padFilt = this.ctx.createBiquadFilter();
     padFilt.type = 'lowpass';
-    padFilt.frequency.value = isMagic ? 340 : 280;
+    padFilt.frequency.value = isWestern ? 240 : (isMagic ? 340 : 280);
     const padG = this.ctx.createGain();
     padG.gain.setValueAtTime(0.001, now);
-    padG.gain.linearRampToValueAtTime(isMagic ? 0.036 : 0.042, now + 2.6);
+    padG.gain.linearRampToValueAtTime(isWestern ? 0.024 : (isMagic ? 0.036 : 0.042), now + 2.6);
     padFilt.connect(padG); padG.connect(this.ambientGain);
     for (const f of droneFreqs) {
       for (const det of [-0.003, 0.003]) {
@@ -332,7 +368,7 @@ export class SoundEngine {
     }
     this._ambientNodes.push(padG);
 
-    // 3. Occasional subtle fire/torch crackle or volcano ember pop
+    // 3. Occasional subtle fire/lantern crackle
     const scheduleCrackle = () => {
       const id = window.setTimeout(() => {
         if (this.ctx?.state === 'running') {
@@ -340,7 +376,7 @@ export class SoundEngine {
             filterType: 'bandpass',
             freq: 2400 + Math.random() * 2600,
             q: 3.5,
-            gain: isMagic ? 0.022 : 0.028,
+            gain: isWestern ? 0.015 : (isMagic ? 0.022 : 0.028),
             dest: this.ambientGain,
           });
         }
@@ -355,7 +391,24 @@ export class SoundEngine {
       const wait = first ? 1200 : (5800 + Math.random() * 3800);
       const id = window.setTimeout(() => {
         if (this.ctx?.state === 'running') {
-          if (isMagic) {
+          if (isWestern) {
+            // Original Spaghetti Western desert guitar arpeggios & distant canyon whistle in D minor / Dorian
+            const mode = this._motifIdx++ % 3;
+            if (mode === 0) {
+              const notes = [[146.83, 0], [220.0, 0.34], [293.66, 0.68], [349.23, 1.04], [329.63, 1.48], [293.66, 1.92]];
+              for (const [f, d] of notes) this._guitarPluck(f, 2.0, { gain: 0.048, delay: d });
+            } else if (mode === 1) {
+              // Haunting lone canyon whistle + slow bass guitar echo
+              this._guitarPluck(146.83, 2.4, { gain: 0.045, delay: 0 });
+              this._whistle(587.33, 1.15, { gain: 0.032, delay: 0.25, glideTo: 659.25 });
+              this._whistle(698.46, 0.9, { gain: 0.03, delay: 1.5 });
+              this._whistle(587.33, 1.8, { gain: 0.028, delay: 2.35, glideTo: 440.0 });
+            } else {
+              // Twangy low Western fifth strum + high shimmer
+              const notes = [[146.83, 0], [174.61, 0.28], [220.0, 0.56], [261.63, 0.92], [220.0, 1.4], [146.83, 1.95]];
+              for (const [f, d] of notes) this._guitarPluck(f, 2.2, { gain: 0.046, delay: d });
+            }
+          } else if (isMagic) {
             // Whimsical mysterious 3/4 celesta-waltz arpeggios in D minor (original motifs)
             const motifs = [
               [[440, 0], [587.33, 0.42], [659.25, 0.84], [523.25, 1.26], [493.88, 1.68], [440, 2.1]],
@@ -431,6 +484,12 @@ export class SoundEngine {
       this._woodClick(0.11, color === 'w' ? 320 : 250);
       return;
     }
+    if (this.profile === 'western') {
+      // Crisp bone/iron tap + faint acoustic pluck
+      this._woodClick(0.13, color === 'w' ? 300 : 210);
+      this._guitarPluck(color === 'w' ? 440 : 220, 0.55, { gain: 0.065, dest: this.sfxGain, wet: 0.35 });
+      return;
+    }
     this._noise(0.05, { freq: 1450, q: 2.5, gain: 0.07 });
     if (this.profile === 'magical') {
       this._celesta(color === 'w' ? 880 : 392, 0.75, { gain: 0.11, dest: this.sfxGain });
@@ -456,6 +515,20 @@ export class SoundEngine {
     this.unlock();
     if (this.profile === 'classic') {
       this._woodClick(0.22, pieceType === 'p' ? 230 : 175);
+      return;
+    }
+    if (this.profile === 'western') {
+      if (pieceType === 'n') {
+        // Crisp mustang double hoof-clop on frontier wood
+        this._woodClick(0.2, 260);
+        setTimeout(() => this._woodClick(0.22, 195), 115);
+        setTimeout(() => this._woodClick(0.26, 155), 340);
+        return;
+      }
+      this._woodClick(0.24, pieceType === 'p' ? 235 : pieceType === 'r' ? 135 : 175);
+      if (color === 'b') {
+        this._tone(520, 0.14, { type: 'triangle', gain: 0.045, endFreq: 380, delay: 0.03, wet: 0.25 });
+      }
       return;
     }
     const dur = Math.min(0.62, 0.22 + distance * 0.065);
@@ -584,6 +657,14 @@ export class SoundEngine {
     this.unlock();
     if (this.profile === 'classic' || attackStyle === 'classic_tap') {
       this._woodClick(0.3, 150);
+      return;
+    }
+    if (attackStyle === 'western_duel') {
+      // Punchy Spaghetti Western duel impact: crisp whip-crack + weighty bone/iron strike + acoustic guitar sting!
+      this._noise(0.11, { filterType: 'bandpass', freq: 2600, endFreq: 720, q: 1.8, gain: 0.28, wet: 0.35 });
+      this._tone(118, 0.28, { type: 'sine', gain: 0.32, endFreq: 34, wet: 0.35 });
+      this._guitarPluck(color === 'w' ? 293.66 : 146.83, 1.0, { gain: 0.095, delay: 0.04, dest: this.sfxGain, wet: 0.5 });
+      this._guitarPluck(color === 'w' ? 440.0 : 220.0, 0.85, { gain: 0.065, delay: 0.09, dest: this.sfxGain, wet: 0.5 });
       return;
     }
     if (attackStyle === 'pan_bonk') {

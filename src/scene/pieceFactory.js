@@ -18,6 +18,7 @@ let activeThemeId = null;
 let sharedContactGeo = null;
 let sharedContactMat = null;
 let classicAssets = null; // { geoms: { p,r,b,q,k,n }, mats: { w, b } }
+const luxuryAssetsCache = new Map(); // themeId -> { geoms, mats }
 
 function disposeMaterialWithMaps(mat, includeMaps = true) {
   if (!mat) return;
@@ -56,7 +57,7 @@ export function disposePieceInstance(root) {
   const geoms = new Set();
   const mats = new Set();
   const rig = root.userData?.rig;
-  const sharesTemplate = Boolean(rig?.isGlb || rig?.isClassic);
+  const sharesTemplate = Boolean(rig?.isGlb || rig?.isClassic || rig?.isLuxuryStaunton);
   root.traverse((child) => {
     if (child.isSkinnedMesh && child.skeleton) child.skeleton.dispose();
     if (child.userData?.shared) return;
@@ -112,6 +113,12 @@ export function disposeThemeAssets(themeId) {
     Object.values(classicAssets.mats).forEach((m) => m.dispose());
     classicAssets = null;
   }
+  if (luxuryAssetsCache.has(themeId)) {
+    const bag = luxuryAssetsCache.get(themeId);
+    Object.values(bag.geoms).forEach((g) => g?.dispose?.());
+    Object.values(bag.mats).forEach((m) => m?.dispose?.());
+    luxuryAssetsCache.delete(themeId);
+  }
   const urlNeedle = `/themes/${themeId}/`;
   for (const [url, scene] of Array.from(glbResolved.entries())) {
     if (url.includes(urlNeedle)) {
@@ -146,7 +153,7 @@ export function disposeThemeAssets(themeId) {
 }
 
 export function preloadThemeCutouts(theme, onLoaded) {
-  if (!theme || theme.isClassic) return;
+  if (!theme || theme.isClassic || theme.pieceModel === 'luxury-staunton') return;
   for (const color of ['w', 'b']) {
     for (const type of ['k', 'q', 'r', 'b', 'n', 'p']) {
       const cutKey = theme.pieces[color]?.[type]?.cutoutKey || `${color}_${type}`;
@@ -187,7 +194,7 @@ export function preloadThemeCutouts(theme, onLoaded) {
 }
 
 export function preloadThemeModels(theme, onLoaded) {
-  if (!theme || theme.isClassic) return;
+  if (!theme || theme.isClassic || theme.pieceModel === 'luxury-staunton') return;
   for (const color of ['w', 'b']) {
     for (const type of ['k', 'q', 'r', 'b', 'n', 'p']) {
       const url = theme.pieces[color]?.[type]?.glbUrl;
@@ -1442,6 +1449,272 @@ function buildClassicStauntonRig(color, type) {
   return { body, isClassic: true };
 }
 
+function makeLuxuryPart(geo, { pos, rot, scale, role = 'body', outline = true } = {}) {
+  const g = geo.index ? geo.toNonIndexed() : geo.clone();
+  if (scale) g.scale(scale[0], scale[1], scale[2]);
+  if (rot) {
+    if (rot[0]) g.rotateX(rot[0]);
+    if (rot[1]) g.rotateY(rot[1]);
+    if (rot[2]) g.rotateZ(rot[2]);
+  }
+  if (pos) g.translate(pos[0], pos[1], pos[2]);
+  if (!g.attributes.normal) g.computeVertexNormals();
+  // Ensure consistent UV attribute across all merged geometries (planar cylindrical projection for stone/metal grain)
+  const p = g.attributes.position;
+  const uvs = new Float32Array(p.count * 2);
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i);
+    const y = p.getY(i);
+    const z = p.getZ(i);
+    uvs[i * 2] = (Math.atan2(x, z) / (Math.PI * 2) + 0.5) * 1.6;
+    uvs[i * 2 + 1] = y * 0.9;
+  }
+  g.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  for (const attr of Object.keys(g.attributes)) {
+    if (attr !== 'position' && attr !== 'normal' && attr !== 'uv') g.deleteAttribute(attr);
+  }
+  geo.dispose();
+  return { geo: g, role, outline };
+}
+
+function mergeRoleParts(parts, role) {
+  const filtered = parts.filter((p) => p.role === role).map((p) => p.geo);
+  if (filtered.length === 0) return null;
+  return mergeGeometries(filtered, false);
+}
+
+function getLuxuryStauntonAssets(theme) {
+  if (luxuryAssetsCache.has(theme.id)) return luxuryAssetsCache.get(theme.id);
+
+  const ring = (r, tube, y, role = 'trim') =>
+    makeLuxuryPart(new THREE.TorusGeometry(r, tube, 8, 24), { rot: [Math.PI / 2, 0, 0], pos: [0, y, 0], role, outline: false });
+  const rotY = (x, y, z, a) => [x * Math.cos(a) + z * Math.sin(a), y, -x * Math.sin(a) + z * Math.cos(a)];
+
+  // 1. Pawn (0.78) — weighted stepped pedestal, metallic band, smooth tapered body & round head
+  const pawnParts = [
+    makeLuxuryPart(lathe([
+      [0, 0], [0.285, 0], [0.295, 0.045], [0.275, 0.085], [0.225, 0.13],
+      [0.165, 0.21], [0.112, 0.43], [0.168, 0.47], [0.165, 0.495], [0.105, 0.52], [0, 0.52],
+    ], 24)),
+    ring(0.278, 0.017, 0.072),
+    ring(0.164, 0.018, 0.482),
+    makeLuxuryPart(new THREE.SphereGeometry(0.154, 18, 14), { pos: [0, 0.625, 0] }),
+  ];
+
+  // 2. Rook (1.04) — monumental carved fortress tower with 6 crisp crenellation battlements
+  const rookParts = [
+    makeLuxuryPart(lathe([
+      [0, 0], [0.325, 0], [0.335, 0.055], [0.312, 0.10], [0.255, 0.17],
+      [0.205, 0.27], [0.185, 0.72], [0.278, 0.79], [0.282, 0.89], [0.195, 0.89], [0.195, 0.85], [0, 0.85],
+    ], 24)),
+    ring(0.315, 0.020, 0.085),
+    ring(0.202, 0.020, 0.72),
+    ring(0.278, 0.017, 0.87),
+    makeLuxuryPart(new THREE.CylinderGeometry(0.198, 0.198, 0.025, 20), { pos: [0, 0.86, 0], role: 'slit', outline: false }),
+  ];
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    rookParts.push(makeLuxuryPart(new THREE.BoxGeometry(0.128, 0.145, 0.095), {
+      pos: [Math.sin(a) * 0.228, 0.955, Math.cos(a) * 0.228],
+      rot: [0, a, 0],
+    }));
+  }
+
+  // 3. Knight (1.16) — detailed sculpted mustang horse head with beveled muzzle, ears, metallic mane & bridle
+  const knightShape = new THREE.Shape();
+  knightShape.moveTo(-0.16, 0.0);
+  knightShape.lineTo(0.18, 0.0);
+  knightShape.lineTo(0.225, 0.19);
+  knightShape.quadraticCurveTo(0.315, 0.48, 0.14, 0.76);
+  knightShape.lineTo(0.155, 0.93); // back ear
+  knightShape.lineTo(0.065, 0.845);
+  knightShape.lineTo(0.032, 0.93); // front ear
+  knightShape.lineTo(-0.02, 0.835);
+  knightShape.lineTo(-0.155, 0.76); // brow
+  knightShape.lineTo(-0.315, 0.54); // muzzle tip
+  knightShape.lineTo(-0.28, 0.44); // nose
+  knightShape.lineTo(-0.195, 0.43); // chin
+  knightShape.lineTo(-0.10, 0.53); // jaw notch
+  knightShape.lineTo(-0.065, 0.44);
+  knightShape.quadraticCurveTo(-0.195, 0.26, -0.16, 0.0);
+  const knightGeo = new THREE.ExtrudeGeometry(knightShape, {
+    depth: 0.19, bevelEnabled: true, bevelThickness: 0.038, bevelSize: 0.026, bevelSegments: 3, curveSegments: 10,
+  });
+  knightGeo.translate(0, 0, -0.095);
+
+  const maneShape = new THREE.Shape();
+  maneShape.moveTo(0.16, 0.09);
+  maneShape.lineTo(0.23, 0.16);
+  maneShape.quadraticCurveTo(0.35, 0.46, 0.17, 0.76);
+  maneShape.lineTo(0.12, 0.735);
+  maneShape.quadraticCurveTo(0.25, 0.45, 0.16, 0.09);
+  const maneGeo = new THREE.ExtrudeGeometry(maneShape, {
+    depth: 0.072, bevelEnabled: true, bevelThickness: 0.014, bevelSize: 0.010, bevelSegments: 2, curveSegments: 8,
+  });
+  maneGeo.translate(0, 0, -0.036);
+
+  const kYaw = 0.56;
+  const knightParts = [
+    makeLuxuryPart(lathe([
+      [0, 0], [0.325, 0], [0.335, 0.055], [0.312, 0.10], [0.25, 0.17], [0.205, 0.24], [0, 0.24],
+    ], 24)),
+    ring(0.315, 0.020, 0.085),
+    ring(0.208, 0.020, 0.23),
+    makeLuxuryPart(knightGeo, { rot: [0, kYaw, 0], pos: [0, 0.21, 0] }),
+    makeLuxuryPart(maneGeo, { rot: [0, kYaw, 0], pos: [0, 0.21, 0], role: 'trim' }),
+    makeLuxuryPart(new THREE.SphereGeometry(0.030, 10, 8), { pos: rotY(-0.11, 0.91, 0.132, kYaw), role: 'slit', outline: false }),
+    makeLuxuryPart(new THREE.SphereGeometry(0.030, 10, 8), { pos: rotY(-0.11, 0.91, -0.132, kYaw), role: 'slit', outline: false }),
+    makeLuxuryPart(new THREE.BoxGeometry(0.042, 0.13, 0.265), { pos: rotY(-0.228, 0.745, 0, kYaw), rot: [0, kYaw, 0.58], role: 'trim', outline: false }),
+  ];
+
+  // 4. Bishop (1.32) — tall, elegant sculpted mitre with contrasting diagonal sash & metallic orb
+  const bishopParts = [
+    makeLuxuryPart(lathe([
+      [0, 0], [0.315, 0], [0.325, 0.055], [0.30, 0.10], [0.23, 0.17], [0.16, 0.29],
+      [0.112, 0.71], [0.205, 0.78], [0.118, 0.83],
+      [0.186, 0.96], [0.164, 1.08], [0.10, 1.18], [0.038, 1.23], [0, 1.24],
+    ], 24)),
+    ring(0.305, 0.020, 0.085),
+    ring(0.204, 0.022, 0.78),
+    makeLuxuryPart(new THREE.TorusGeometry(0.166, 0.024, 8, 22), { pos: [0.016, 1.01, 0], rot: [Math.PI / 2, 0, -0.58], scale: [1.08, 1.0, 0.96], role: 'slit', outline: false }),
+    makeLuxuryPart(new THREE.SphereGeometry(0.058, 14, 10), { pos: [0, 1.275, 0], role: 'trim' }),
+  ];
+
+  // 5. Queen (1.48) — majestic fluted waist, flared coronet with 8 metallic crown pearls + top orb
+  const queenParts = [
+    makeLuxuryPart(lathe([
+      [0, 0], [0.345, 0], [0.355, 0.06], [0.33, 0.11], [0.26, 0.19], [0.18, 0.32],
+      [0.128, 0.86], [0.228, 0.93], [0.145, 1.00],
+      [0.265, 1.24], [0.20, 1.27], [0.13, 1.33], [0, 1.37],
+    ], 24)),
+    ring(0.335, 0.022, 0.092),
+    ring(0.228, 0.022, 0.93),
+    ring(0.258, 0.020, 1.23),
+    makeLuxuryPart(new THREE.SphereGeometry(0.060, 14, 10), { pos: [0, 1.42, 0], role: 'trim' }),
+  ];
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    const rx = Math.cos(a) * 0.242;
+    const rz = Math.sin(a) * 0.242;
+    queenParts.push(makeLuxuryPart(new THREE.ConeGeometry(0.048, 0.11, 8), { pos: [rx, 1.30, rz] }));
+    queenParts.push(makeLuxuryPart(new THREE.SphereGeometry(0.042, 10, 8), { pos: [rx, 1.36, rz], role: 'trim' }));
+  }
+
+  // 6. King (1.70) — tallest & broadest sovereign crown topped with bold sculpted metallic cross
+  const kingParts = [
+    makeLuxuryPart(lathe([
+      [0, 0], [0.365, 0], [0.375, 0.065], [0.348, 0.12], [0.272, 0.20], [0.195, 0.34],
+      [0.142, 0.96], [0.242, 1.04], [0.16, 1.11],
+      [0.252, 1.33], [0.155, 1.40], [0.065, 1.43], [0, 1.44],
+    ], 24)),
+    ring(0.352, 0.024, 0.10),
+    ring(0.242, 0.024, 1.04),
+    ring(0.244, 0.022, 1.31),
+    ring(0.082, 0.022, 1.42),
+    makeLuxuryPart(new THREE.BoxGeometry(0.095, 0.31, 0.088), { pos: [0, 1.56, 0], role: 'trim' }),
+    makeLuxuryPart(new THREE.BoxGeometry(0.265, 0.092, 0.088), { pos: [0, 1.60, 0], role: 'trim' }),
+  ];
+
+  const defs = { p: pawnParts, r: rookParts, n: knightParts, b: bishopParts, q: queenParts, k: kingParts };
+  const geoms = {};
+  for (const [type, parts] of Object.entries(defs)) {
+    geoms[`body_${type}`] = mergeRoleParts(parts, 'body');
+    geoms[`trim_${type}`] = mergeRoleParts(parts, 'trim');
+    geoms[`slit_${type}`] = mergeRoleParts(parts, 'slit');
+    geoms[`out_${type}`] = buildOutlineGeo(parts, 0.017);
+    parts.forEach((p) => p.geo.dispose());
+  }
+
+  const wFac = theme.factions.w;
+  const bFac = theme.factions.b;
+  const wMaps = getStoneMaps(wFac.textureStyle || 'alabaster', 13);
+  const bMaps = getStoneMaps(bFac.textureStyle || 'basalt', 37);
+
+  const mats = {
+    w_body: new THREE.MeshStandardMaterial({
+      color: wFac.palette.primary,
+      map: wMaps.map,
+      bumpMap: wMaps.bumpMap,
+      bumpScale: 0.018,
+      roughness: wFac.roughness ?? 0.34,
+      metalness: wFac.metalness ?? 0.06,
+      emissive: wFac.palette.emissive ?? 0x1a140c,
+      emissiveIntensity: 0.12,
+    }),
+    w_trim: new THREE.MeshStandardMaterial({
+      color: wFac.palette.metal ?? 0xd8dee4,
+      roughness: 0.24,
+      metalness: 0.86,
+      emissive: wFac.palette.ring ?? 0x443a28,
+      emissiveIntensity: 0.08,
+    }),
+    w_slit: new THREE.MeshStandardMaterial({
+      color: 0x3b2a1d,
+      roughness: 0.65,
+      metalness: 0.2,
+    }),
+    w_out: new THREE.MeshBasicMaterial({ color: 0x26180f, side: THREE.BackSide }),
+
+    b_body: new THREE.MeshStandardMaterial({
+      color: bFac.palette.primary,
+      map: bMaps.map,
+      bumpMap: bMaps.bumpMap,
+      bumpScale: 0.022,
+      roughness: bFac.roughness ?? 0.36,
+      metalness: bFac.metalness ?? 0.56,
+      emissive: bFac.palette.emissive ?? 0x1a100a,
+      emissiveIntensity: 0.16,
+    }),
+    b_trim: new THREE.MeshStandardMaterial({
+      color: bFac.palette.metal ?? 0xc97f42,
+      roughness: 0.28,
+      metalness: 0.86,
+      emissive: bFac.palette.ring ?? 0x6b3b18,
+      emissiveIntensity: 0.18,
+    }),
+    b_slit: new THREE.MeshStandardMaterial({
+      color: bFac.palette.accent ?? 0xe8a864,
+      roughness: 0.35,
+      metalness: 0.72,
+    }),
+    b_out: new THREE.MeshBasicMaterial({ color: bFac.palette.outline ?? 0xc7894a, side: THREE.BackSide }),
+  };
+
+  const bag = { geoms, mats };
+  luxuryAssetsCache.set(theme.id, bag);
+  return bag;
+}
+
+function buildLuxuryStauntonRig(theme, color, type) {
+  const { geoms, mats } = getLuxuryStauntonAssets(theme);
+  const body = new THREE.Group();
+  const bodyGeo = geoms[`body_${type}`];
+  if (bodyGeo) {
+    const m = new THREE.Mesh(bodyGeo, mats[`${color}_body`]);
+    m.castShadow = true;
+    m.receiveShadow = true;
+    body.add(m);
+  }
+  const trimGeo = geoms[`trim_${type}`];
+  if (trimGeo) {
+    const m = new THREE.Mesh(trimGeo, mats[`${color}_trim`]);
+    m.castShadow = true;
+    m.receiveShadow = true;
+    body.add(m);
+  }
+  const slitGeo = geoms[`slit_${type}`];
+  if (slitGeo) {
+    const m = new THREE.Mesh(slitGeo, mats[`${color}_slit`]);
+    body.add(m);
+  }
+  const outGeo = geoms[`out_${type}`];
+  if (outGeo) {
+    const outline = new THREE.Mesh(outGeo, mats[`${color}_out`]);
+    body.add(outline);
+  }
+  return { body, isLuxuryStaunton: true };
+}
+
 function buildStandeeRig(theme, color, type, frontTex, backTex, mats, simple = false) {
   const body = new THREE.Group();
   const imgW = frontTex.image?.width || 300;
@@ -1557,6 +1830,10 @@ export function createPieceMesh(theme, color, type, id, pieceStyle = '3d', lowQu
 
   if (theme.isClassic) {
     rig = buildClassicStauntonRig(color, type);
+    statueHolder.add(rig.body);
+    root.add(statueHolder);
+  } else if (theme.pieceModel === 'luxury-staunton') {
+    rig = buildLuxuryStauntonRig(theme, color, type);
     statueHolder.add(rig.body);
     root.add(statueHolder);
   } else if (pieceStyle === 'standee' && cachedCutout) {
