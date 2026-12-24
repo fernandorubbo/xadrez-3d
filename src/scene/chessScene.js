@@ -57,12 +57,13 @@ function getAnchorWorld(obj, fallbackVec, out = new THREE.Vector3()) {
 }
 
 export class ChessScene {
-  constructor(container, glyphLayer, { onSquareClick, onHoverPiece, onQualityChange, sound, initialQuality = 'auto' }) {
+  constructor(container, glyphLayer, { onSquareClick, onHoverPiece, onQualityChange, onCameraChange, sound, initialQuality = 'auto' }) {
     this.container = container;
     this.glyphLayer = glyphLayer;
     this.onSquareClick = onSquareClick;
     this.onHoverPiece = onHoverPiece;
     this.onQualityChange = onQualityChange;
+    this.onCameraChange = onCameraChange;
     this.sound = sound;
 
     this.theme = null;
@@ -98,6 +99,9 @@ export class ChessScene {
 
     this._cameraAnimCancel = null;
     this._savedCamera = null;
+    this.savedCameras = { landscape: null, portrait: null };
+    this._userMovedCamera = false;
+    this._cameraSaveTimer = null;
     this._shake = 0;
     this._pointerDownPos = null;
     this._disposed = false;
@@ -280,10 +284,18 @@ export class ChessScene {
 
     this.controls.addEventListener('start', () => {
       this._cameraUserInterrupted = true;
+      this._userMovedCamera = true;
       if (this._cameraAnimCancel) {
         this._cameraAnimCancel();
         this._cameraAnimCancel = null;
       }
+    });
+
+    this.controls.addEventListener('end', () => {
+      if (!this._userMovedCamera) return;
+      this._userMovedCamera = false;
+      if (this._isBusy || this._cameraAnimCancel) return;
+      this._scheduleCameraSave();
     });
 
     // Core lights (re-tuned on theme load)
@@ -531,6 +543,60 @@ export class ChessScene {
     return w / h;
   }
 
+  _getOrientationBucket() {
+    return this._getViewportAspect() < 1 ? 'portrait' : 'landscape';
+  }
+
+  setSavedCameras(saved) {
+    const next = { landscape: null, portrait: null };
+    if (saved && typeof saved === 'object') {
+      if (saved.landscape) next.landscape = saved.landscape;
+      if (saved.portrait) next.portrait = saved.portrait;
+    }
+    this.savedCameras = next;
+  }
+
+  _scheduleCameraSave() {
+    clearTimeout(this._cameraSaveTimer);
+    this._cameraSaveTimer = setTimeout(() => {
+      this._cameraSaveTimer = null;
+      if (this._disposed || this._isBusy || this._cameraAnimCancel || !this.camera || !this.controls) return;
+      const sign = this.playerColor === 'w' ? 1 : -1;
+      const p = this.camera.position;
+      const t = this.controls.target;
+      const dist = p.distanceTo(t);
+      if (!Number.isFinite(dist) || dist < 3.5 || dist > 30) return;
+      const bucket = this._getOrientationBucket();
+      const pose = {
+        pos: [
+          Math.round(p.x * sign * 1000) / 1000,
+          Math.round(Math.max(0.8, p.y) * 1000) / 1000,
+          Math.round(p.z * sign * 1000) / 1000,
+        ],
+        target: [
+          Math.round(Math.max(-5, Math.min(5, t.x * sign)) * 1000) / 1000,
+          Math.round(Math.max(-1, Math.min(4, t.y)) * 1000) / 1000,
+          Math.round(Math.max(-5, Math.min(5, t.z * sign)) * 1000) / 1000,
+        ],
+      };
+      this.savedCameras[bucket] = pose;
+      this.onCameraChange?.(bucket, pose);
+    }, 350);
+  }
+
+  _getSavedPoseForBucket(bucket, playerColor = this.playerColor) {
+    const pose = this.savedCameras?.[bucket];
+    if (!pose || !Array.isArray(pose.pos) || !Array.isArray(pose.target)) return null;
+    if (pose.pos.length !== 3 || pose.target.length !== 3) return null;
+    if (!pose.pos.every(Number.isFinite) || !pose.target.every(Number.isFinite)) return null;
+    const sign = playerColor === 'w' ? 1 : -1;
+    const targetPos = new THREE.Vector3(pose.pos[0] * sign, Math.max(0.8, pose.pos[1]), pose.pos[2] * sign);
+    const targetLook = new THREE.Vector3(pose.target[0] * sign, pose.target[1], pose.target[2] * sign);
+    const dist = targetPos.distanceTo(targetLook);
+    if (!Number.isFinite(dist) || dist < 3.5 || dist > 30) return null;
+    return { targetPos, targetLook, dist };
+  }
+
   _computeHomeCamera(playerColor = this.playerColor) {
     const sign = playerColor === 'w' ? 1 : -1;
     const boardOnly = this._isBoardOnlyView();
@@ -541,25 +607,25 @@ export class ChessScene {
     if (portrait === 0) {
       return {
         fov,
-        maxDistance: 19.0,
+        maxDistance: 20.0,
         targetPos: boardOnly
-          ? new THREE.Vector3(0, 9.6, 10.2 * sign)
-          : new THREE.Vector3(0, 5.15, 12.3 * sign),
+          ? new THREE.Vector3(0, 10.6, 9.5 * sign)
+          : new THREE.Vector3(0, 7.8, 11.4 * sign),
         targetLook: boardOnly
           ? new THREE.Vector3(0, 0.0, 0.22 * sign)
-          : new THREE.Vector3(0, 1.1, 0),
+          : new THREE.Vector3(0, 0.35, 0.1 * sign),
       };
     }
 
     const tv = Math.tan((fov * Math.PI) / 360);
     const minDist = 4.35 / (aspect * tv) + (boardOnly ? 1.6 : 1.8);
-    const baseDist = boardOnly ? Math.hypot(9.6, 10.2 - 0.22) : Math.hypot(5.15, 12.3);
+    const baseDist = boardOnly ? Math.hypot(10.6, 9.5 - 0.22) : Math.hypot(7.45, 11.3);
     const dist = Math.max(baseDist, Math.min(20.5, minDist));
-    const elevDeg = boardOnly ? 43.9 + portrait * 8 : 22.7 + portrait * 23;
+    const elevDeg = boardOnly ? 48.0 + portrait * 7 : 33.2 + portrait * 18;
     const elevRad = (elevDeg * Math.PI) / 180;
     const targetLook = boardOnly
       ? new THREE.Vector3(0, 0.0, 0.22 * sign)
-      : new THREE.Vector3(0, 1.1 * (1 - portrait) + 0.1 * portrait, 0.3 * portrait * sign);
+      : new THREE.Vector3(0, 0.35 * (1 - portrait) + 0.05 * portrait, 0.28 * portrait * sign);
     const targetPos = new THREE.Vector3(
       0,
       targetLook.y + Math.sin(elevRad) * dist,
@@ -568,7 +634,7 @@ export class ChessScene {
 
     return {
       fov,
-      maxDistance: Math.max(19.0, Math.min(24.0, dist + 3.0)),
+      maxDistance: Math.max(20.0, Math.min(24.0, dist + 3.0)),
       targetPos,
       targetLook,
     };
@@ -577,18 +643,21 @@ export class ChessScene {
   _applyResponsiveCamera() {
     const aspect = this._getViewportAspect();
     const { fov, maxDistance } = this._computeHomeCamera(this.playerColor);
+    const saved = this._getSavedPoseForBucket(this._getOrientationBucket(), this.playerColor);
     this.camera.aspect = aspect;
     this.camera.fov = fov;
     this.camera.updateProjectionMatrix();
     if (this.controls) {
-      this.controls.maxDistance = maxDistance;
+      this.controls.maxDistance = saved ? Math.max(maxDistance, Math.min(28.0, saved.dist + 3.0)) : maxDistance;
     }
   }
 
-  setOrientation(playerColor, animate = true) {
+  setOrientation(playerColor, animate = true, { useDefault = false } = {}) {
     this.playerColor = playerColor;
     this._applyResponsiveCamera();
-    const { targetPos, targetLook } = this._computeHomeCamera(playerColor);
+    const bucket = this._getOrientationBucket();
+    const saved = useDefault ? null : this._getSavedPoseForBucket(bucket, playerColor);
+    const { targetPos, targetLook } = saved || this._computeHomeCamera(playerColor);
     if (!animate) {
       this.camera.position.copy(targetPos);
       this.controls.target.copy(targetLook);
@@ -599,7 +668,14 @@ export class ChessScene {
   }
 
   resetCamera() {
-    this.setOrientation(this.playerColor, true);
+    clearTimeout(this._cameraSaveTimer);
+    this._cameraSaveTimer = null;
+    const bucket = this._getOrientationBucket();
+    if (this.savedCameras[bucket]) {
+      this.savedCameras[bucket] = null;
+      this.onCameraChange?.(bucket, null);
+    }
+    this.setOrientation(this.playerColor, true, { useDefault: true });
   }
 
   setSelection(square, legalMoves = []) {

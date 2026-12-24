@@ -49,7 +49,10 @@ function sanitizeSavedGame(rawSaved) {
   if (typeof rawSaved.pgn !== 'string' || rawSaved.pgn.trim().length === 0 || rawSaved.pgn.length > 32768) return null;
   if (!['ai-w', 'ai-b', 'pvp'].includes(rawSaved.gameMode)) return null;
   const rawMs = rawSaved.matchStats && typeof rawSaved.matchStats === 'object' ? rawSaved.matchStats : null;
+  const rev = Math.max(0, Math.floor(Number(rawSaved.rev) || 0));
   return {
+    gameId: typeof rawSaved.gameId === 'string' && rawSaved.gameId.trim() ? rawSaved.gameId.trim().slice(0, 48) : null,
+    rev,
     pgn: rawSaved.pgn,
     gameMode: rawSaved.gameMode,
     lastOpeningName: typeof rawSaved.lastOpeningName === 'string' ? rawSaved.lastOpeningName.slice(0, 120) : null,
@@ -60,6 +63,32 @@ function sanitizeSavedGame(rawSaved) {
       hintsUsed: Math.max(0, Math.floor(Number(rawMs.hintsUsed) || 0)),
       undosUsed: Math.max(0, Math.floor(Number(rawMs.undosUsed) || 0)),
     } : null,
+  };
+}
+
+function sanitizeCameraPose(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  if (!Array.isArray(raw.pos) || !Array.isArray(raw.target)) return null;
+  if (raw.pos.length !== 3 || raw.target.length !== 3) return null;
+  const pos = raw.pos.map((n) => Number(n));
+  const target = raw.target.map((n) => Number(n));
+  if (!pos.every(Number.isFinite) || !target.every(Number.isFinite)) return null;
+  const dx = pos[0] - target[0];
+  const dy = pos[1] - target[1];
+  const dz = pos[2] - target[2];
+  const dist = Math.hypot(dx, dy, dz);
+  if (!Number.isFinite(dist) || dist < 3.5 || dist > 30) return null;
+  return {
+    pos: [pos[0], Math.max(0.8, pos[1]), pos[2]],
+    target: [Math.max(-5, Math.min(5, target[0])), Math.max(-1, Math.min(4, target[1])), Math.max(-5, Math.min(5, target[2]))],
+  };
+}
+
+function sanitizeSavedCamera(raw) {
+  const s = raw && typeof raw === 'object' ? raw : {};
+  return {
+    landscape: sanitizeCameraPose(s.landscape),
+    portrait: sanitizeCameraPose(s.portrait),
   };
 }
 
@@ -86,6 +115,7 @@ function sanitizePrefs(raw) {
     coachWarnings: coachMode === 'on',
     savedGame,
     savedGameUpdatedAt,
+    savedCamera: sanitizeSavedCamera(s.savedCamera),
     stats: sanitizeStats(s.stats),
     ownerUid: typeof s.ownerUid === 'string' && s.ownerUid.trim() ? s.ownerUid.trim().slice(0, 128) : null,
     ownerEmail: typeof s.ownerEmail === 'string' && s.ownerEmail.trim() ? s.ownerEmail.trim().slice(0, 160) : null,
@@ -164,6 +194,9 @@ class XadrezApp {
     this.galleryTab = 'w';
     this._gameToken = 0;
     this._gameRecorded = false;
+    this._gameId = this._newGameId();
+    this._gameRev = 0;
+    this._maxSavedGameAt = this.prefs.savedGameUpdatedAt || 0;
     this.matchStats = this._newMatchStats();
 
     this.sound = new SoundEngine();
@@ -190,7 +223,16 @@ class XadrezApp {
       onSquareClick: (sq) => this.handleSquareClick(sq),
       onHoverPiece: (info) => this.handleHoverPiece(info),
       onQualityChange: () => { if (this.scene) this._renderSettingsUI(); },
+      onCameraChange: (bucket, pose) => {
+        if (bucket !== 'landscape' && bucket !== 'portrait') return;
+        this.prefs.savedCamera = sanitizeSavedCamera({
+          ...(this.prefs.savedCamera || {}),
+          [bucket]: pose,
+        });
+        savePrefs(this.prefs);
+      },
     });
+    this.scene.setSavedCameras(this.prefs.savedCamera);
     this.scene.setSpeedMode(this.prefs.speedMode);
     this.scene.setVisualAid(this.prefs.visualAid);
     this.scene.setEnvironmentVisible(this.prefs.showEnvironment);
@@ -241,10 +283,12 @@ class XadrezApp {
       }
       if (!this._hadLocalPrefs) {
         this.prefs = sanitizePrefs(disk);
+        this._maxSavedGameAt = Math.max(this._maxSavedGameAt || 0, this.prefs.savedGameUpdatedAt || 0);
         try { localStorage.setItem(STORAGE_KEY, JSON.stringify(this.prefs)); } catch {}
         this.theme = resolveTheme(this.prefs.themeId, this.prefs.themeOptions);
         this.sound.setProfile(this.theme.audioProfile);
         this.sound.setVolumes({ muted: this.prefs.muted, master: this.prefs.masterVol, sfx: this.prefs.sfxVol, ambient: this.prefs.ambientVol });
+        this.scene.setSavedCameras(this.prefs.savedCamera);
         this.scene.setSpeedMode(this.prefs.speedMode);
         this.scene.setVisualAid(this.prefs.visualAid);
         this.scene.setEnvironmentVisible(this.prefs.showEnvironment);
@@ -401,8 +445,9 @@ class XadrezApp {
     });
 
     this.dom.btnNew.addEventListener('click', () => {
+      const abandoned = this._recordAbandonmentIfNeeded();
       this.activeLesson = null;
-      this.startNewGame({ animateCamera: true });
+      this.startNewGame({ animateCamera: true, forceSave: abandoned });
     });
     this.dom.btnGameOverNew.addEventListener('click', () => {
       this.closeAllModals();
@@ -438,11 +483,13 @@ class XadrezApp {
     });
 
     this._bindSegmented(this.dom.segMode, (val) => {
+      if (val === this.prefs.gameMode && !this.activeLesson) return;
+      const abandoned = this._recordAbandonmentIfNeeded();
       this.prefs.gameMode = val;
       this.activeLesson = null;
       savePrefs(this.prefs);
       this._renderSettingsUI();
-      this.startNewGame({ animateCamera: true });
+      this.startNewGame({ animateCamera: true, forceSave: abandoned });
     });
 
     this._bindSegmented(this.dom.segSpeed, (val) => {
@@ -745,31 +792,35 @@ class XadrezApp {
       insufficient: 'Material insuf.',
       fifty: '50 lances',
       draw: 'Empate',
+      resign: 'Desistiu',
     };
     const maxLevelTotal = Math.max(1, ...DIFFICULTY_LEVELS.map((d) => {
       const r = stats.byLevel[d.level];
-      return r.wins + r.losses + r.draws;
+      return r.wins + r.losses + r.draws + r.resigns;
     }));
 
     const levelRows = DIFFICULTY_LEVELS.map((d) => {
       const r = stats.byLevel[d.level];
-      const tot = r.wins + r.losses + r.draws;
+      const tot = r.wins + r.losses + r.draws + r.resigns;
       const wPct = (r.wins / maxLevelTotal) * 100;
       const dPct = (r.draws / maxLevelTotal) * 100;
       const lPct = (r.losses / maxLevelTotal) * 100;
+      const rPct = (r.resigns / maxLevelTotal) * 100;
       const wr = tot ? `${Math.round((r.wins / tot) * 100)}%` : '—';
+      const resTxt = r.resigns ? ` · ${r.resigns} des.` : '';
       const fast = r.fastestWinMoves ? ` · melhor: ${r.fastestWinMoves}l` : '';
       const star = r.wins > 0 ? '<span class="level-star" title="Você já venceu este nível">★</span>' : '';
       return `
         <div class="level-stat-row">
           <div class="level-stat-top">
             <strong>${d.level}. ${escHtml(d.name)}${star}</strong>
-            <span class="level-stat-nums">${r.wins}V · ${r.draws}E · ${r.losses}D (${wr})${fast}</span>
+            <span class="level-stat-nums">${r.wins}V · ${r.draws}E · ${r.losses}D${resTxt} (${wr})${fast}</span>
           </div>
           <div class="level-bar" aria-hidden="true">
             <div class="seg-w" style="width:${wPct.toFixed(1)}%"></div>
             <div class="seg-d" style="width:${dPct.toFixed(1)}%"></div>
             <div class="seg-l" style="width:${lPct.toFixed(1)}%"></div>
+            <div class="seg-r" style="width:${rPct.toFixed(1)}%"></div>
           </div>
         </div>
       `;
@@ -781,18 +832,21 @@ class XadrezApp {
         const wPct = (d.wins / maxDev) * 100;
         const dPct = (d.draws / maxDev) * 100;
         const lPct = (d.losses / maxDev) * 100;
+        const rPct = (d.resigns / maxDev) * 100;
         const wr = `${Math.round((d.wins / d.total) * 100)}%`;
+        const resTxt = d.resigns ? ` · ${d.resigns} des.` : '';
         const isCurrent = d.device === this.prefs.deviceLabel;
         return `
           <div class="level-stat-row">
             <div class="level-stat-top">
               <strong>${escHtml(d.device)}${isCurrent ? ' <span class="device-here-tag">este aparelho</span>' : ''}</strong>
-              <span class="level-stat-nums">${d.wins}V · ${d.draws}E · ${d.losses}D (${wr})</span>
+              <span class="level-stat-nums">${d.wins}V · ${d.draws}E · ${d.losses}D${resTxt} (${wr})</span>
             </div>
             <div class="level-bar" aria-hidden="true">
               <div class="seg-w" style="width:${wPct.toFixed(1)}%"></div>
               <div class="seg-d" style="width:${dPct.toFixed(1)}%"></div>
               <div class="seg-l" style="width:${lPct.toFixed(1)}%"></div>
+              <div class="seg-r" style="width:${rPct.toFixed(1)}%"></div>
             </div>
           </div>
         `;
@@ -810,7 +864,13 @@ class XadrezApp {
       ? '<p class="setting-hint">Nenhuma partida concluída ainda. Termine um jogo contra o computador para ver o histórico aqui.</p>'
       : `<div class="history-list">${stats.games.slice(0, 8).map((g) => {
           const lvl = DIFFICULTY_LEVELS.find((d) => d.level === g.level);
-          const pillTxt = g.result === 'win' ? 'Vitória' : g.result === 'loss' ? 'Derrota' : 'Empate';
+          const pillTxt = g.result === 'win'
+            ? 'Vitória'
+            : g.result === 'loss'
+              ? 'Derrota'
+              : g.result === 'resign'
+                ? 'Desistência'
+                : 'Empate';
           const sideTxt = g.playerColor === 'w' ? 'Brancas' : 'Pretas';
           const opTxt = g.opening ? ` · ${escHtml(g.opening)}` : '';
           const devTxt = g.device ? ` · ${escHtml(g.device)}` : '';
@@ -845,6 +905,11 @@ class XadrezApp {
           <span>Empates</span>
           <strong>${t.draws}</strong>
           <small>${m.totalGames ? `${Math.round((t.draws / m.totalGames) * 100)}%` : '—'}</small>
+        </div>
+        <div class="stats-kpi is-resign">
+          <span>Desistências</span>
+          <strong>${t.resigns}</strong>
+          <small>${m.totalGames ? `${Math.round((t.resigns / m.totalGames) * 100)}%` : '—'}</small>
         </div>
         <div class="stats-kpi is-accent">
           <span>Sequência</span>
@@ -1015,6 +1080,11 @@ class XadrezApp {
       } : null;
 
       const local = this._getLocalSyncState();
+      this._maxSavedGameAt = Math.max(
+        this._maxSavedGameAt || 0,
+        local.savedGameUpdatedAt || 0,
+        remote?.savedGameUpdatedAt || 0
+      );
       const prevLocalPgn = local.savedGame?.pgn || null;
       let nextState;
       let shouldPush = false;
@@ -1046,6 +1116,7 @@ class XadrezApp {
       this.prefs.completedLessons = nextState.completedLessons;
       this.prefs.savedGame = nextState.savedGame;
       this.prefs.savedGameUpdatedAt = nextState.savedGameUpdatedAt;
+      this._maxSavedGameAt = Math.max(this._maxSavedGameAt || 0, nextState.savedGameUpdatedAt || 0);
       this.prefs.ownerUid = user.uid;
       this.prefs.ownerEmail = user.email || this.prefs.ownerEmail;
       savePrefs(this.prefs);
@@ -1175,18 +1246,61 @@ class XadrezApp {
     return Math.min(86400, (ms.elapsedSec || 0) + delta);
   }
 
-  _saveCurrentGame() {
+  _newGameId() {
+    return `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  }
+
+  _nextSavedGameAt() {
+    const next = Math.max(Date.now(), (this._maxSavedGameAt || 0) + 1);
+    this._maxSavedGameAt = next;
+    return next;
+  }
+
+  _hasHumanMovedInCurrentGame() {
+    if (this.activeLesson) return false;
+    const hist = this.chess.history({ verbose: true });
+    if (hist.length === 0) return false;
+    if (!this.isVsAI) return true;
+    return hist.some((m) => m.color === this.playerColor);
+  }
+
+  _recordAbandonmentIfNeeded() {
+    if (this.activeLesson || !this.isVsAI || this._gameRecorded || this.chess.isGameOver()) return false;
+    if (!this._hasHumanMovedInCurrentGame()) return false;
+    this._gameRecorded = true;
+    this.prefs.stats = recordGame(this.prefs.stats, {
+      isPvP: false,
+      result: 'resign',
+      reason: 'resign',
+      level: this.prefs.difficulty,
+      playerColor: this.playerColor,
+      moves: Math.ceil(this.chess.history().length / 2),
+      captures: this.matchStats?.captures || 0,
+      blunders: this.matchStats?.blunders || 0,
+      hintsUsed: this.matchStats?.hintsUsed || 0,
+      undosUsed: this.matchStats?.undosUsed || 0,
+      opening: this.lastOpeningName,
+      themeId: this.theme?.id,
+      device: this.prefs.deviceLabel,
+      durationSec: this._getMatchElapsedSec(),
+    });
+    return true;
+  }
+
+  _saveCurrentGame({ syncDelayMs = 3000 } = {}) {
     if (this.activeLesson) return;
     if (this.chess.history().length === 0 || this.chess.isGameOver()) {
       if (this.prefs.savedGame) {
         this.prefs.savedGame = null;
-        this.prefs.savedGameUpdatedAt = Date.now();
+        this.prefs.savedGameUpdatedAt = this._nextSavedGameAt();
         savePrefs(this.prefs);
-        if (this.cloud.user) this.cloud.scheduleSync(1500);
+        if (this.cloud.user) this.cloud.scheduleSync(Math.min(1500, syncDelayMs));
       }
       return;
     }
     this.prefs.savedGame = {
+      gameId: this._gameId || (this._gameId = this._newGameId()),
+      rev: Math.max(1, this._gameRev || this.chess.history().length),
       pgn: this.chess.pgn(),
       gameMode: this.prefs.gameMode,
       lastOpeningName: this.lastOpeningName || null,
@@ -1198,9 +1312,9 @@ class XadrezApp {
         undosUsed: this.matchStats?.undosUsed || 0,
       },
     };
-    this.prefs.savedGameUpdatedAt = Date.now();
+    this.prefs.savedGameUpdatedAt = this._nextSavedGameAt();
     savePrefs(this.prefs);
-    if (this.cloud.user) this.cloud.scheduleSync(3000);
+    if (this.cloud.user) this.cloud.scheduleSync(syncDelayMs);
   }
 
   _restoreSavedGame() {
@@ -1230,6 +1344,8 @@ class XadrezApp {
     this.prefs.gameMode = sg.gameMode;
     this.chess = tmp;
     const hist = tmp.history({ verbose: true });
+    this._gameId = sg.gameId || this._newGameId();
+    this._gameRev = Math.max(sg.rev || 0, hist.length);
     this.uciHistory = hist.map((m) => m.from + m.to + (m.promotion || ''));
     this.lastOpeningName = sg.lastOpeningName || null;
     this._gameRecorded = false;
@@ -1250,20 +1366,25 @@ class XadrezApp {
     return true;
   }
 
-  startNewGame({ animateCamera = true, clearSaved = true } = {}) {
+  startNewGame({ animateCamera = true, clearSaved = true, forceSave = false } = {}) {
     this._gameToken++;
     this.ai.cancelAll();
     this.awaitingCoachDecision = false;
     this.aiThinking = false;
     this.scene.setAIThinking(false);
     this.busy = false;
-    if (clearSaved && this.prefs.savedGame) {
+    const hadSaved = Boolean(clearSaved && this.prefs.savedGame);
+    if (hadSaved) {
       this.prefs.savedGame = null;
-      this.prefs.savedGameUpdatedAt = Date.now();
+      this.prefs.savedGameUpdatedAt = this._nextSavedGameAt();
+    }
+    if (hadSaved || forceSave) {
       savePrefs(this.prefs);
       if (this.cloud.user) this._syncWithCloud('immediate');
     }
     this.chess = new Chess();
+    this._gameId = this._newGameId();
+    this._gameRev = 0;
     this.uciHistory = [];
     this.lastOpeningName = null;
     this._gameRecorded = false;
@@ -1447,6 +1568,7 @@ class XadrezApp {
     }
 
     this.uciHistory.push(move.from + move.to + (move.promotion || ''));
+    this._gameRev = (this._gameRev || 0) + 1;
     if (isHuman && !this.activeLesson && move.captured && this.matchStats) {
       this.matchStats.captures += 1;
     }
@@ -1621,35 +1743,50 @@ class XadrezApp {
       this.startLesson(this.activeLesson);
       return;
     }
+    if (this.isVsAI && !this._hasHumanMovedInCurrentGame()) return;
+    if (this.chess.history().length === 0) return;
+
     this._gameToken++;
     this.ai.cancelAll();
+    this.awaitingCoachDecision = false;
     this.aiThinking = false;
     this.scene.setAIThinking(false);
     this.scene.clearHint();
+    this.scene.effects.clearAll();
     this.selectedSquare = null;
     this.scene.setSelection(null, []);
     this.dom.coachCard.hidden = true;
+    if (!this.dom.modalGameOver.hidden) this.dom.modalGameOver.hidden = true;
+    if (this.pendingPromo) {
+      this.dom.modalPromo.hidden = true;
+      this.pendingPromo = null;
+    }
 
-    if (this.chess.history().length === 0) return;
     if (this.matchStats) this.matchStats.undosUsed += 1;
+    let didUndo = false;
     if (this.isVsAI) {
       // Undo back to the human's turn
       const undone1 = this.chess.undo();
-      if (undone1) this.uciHistory.pop();
+      if (undone1) { this.uciHistory.pop(); didUndo = true; }
       if (this.chess.turn() !== this.playerColor && this.chess.history().length > 0) {
         const undone2 = this.chess.undo();
-        if (undone2) this.uciHistory.pop();
+        if (undone2) { this.uciHistory.pop(); didUndo = true; }
       }
     } else {
       const undone = this.chess.undo();
-      if (undone) this.uciHistory.pop();
+      if (undone) { this.uciHistory.pop(); didUndo = true; }
     }
+    if (!didUndo) return;
 
-    this._saveCurrentGame();
+    this._gameRev = (this._gameRev || 0) + 1;
+    this._saveCurrentGame({ syncDelayMs: 1200 });
     this.scene.syncBoard(this.chess.board());
     const hist = this.chess.history({ verbose: true });
     this._syncMarkers(hist[hist.length - 1] || null);
     this._updateHUD();
+    if (this.isVsAI && this.chess.turn() !== this.playerColor && !this.chess.isGameOver()) {
+      this._triggerAIMove();
+    }
   }
 
   async requestHint() {
@@ -1817,7 +1954,10 @@ class XadrezApp {
       this.dom.capturedBar.textContent = [lostByB.join(''), lostByW.join('')].filter(Boolean).join('   ');
     }
 
-    this.dom.btnUndo.disabled = this.busy || (!this.activeLesson && this.chess.history().length === 0);
+    const canUndo = this.activeLesson
+      ? true
+      : (this.isVsAI ? this._hasHumanMovedInCurrentGame() : this.chess.history().length > 0);
+    this.dom.btnUndo.disabled = this.busy || !canUndo;
     this.dom.btnHint.hidden = !this.activeLesson && this.prefs.coachMode === 'off';
     this.dom.btnHint.disabled = this.busy || this.aiThinking || isOver;
   }
@@ -1885,7 +2025,7 @@ class XadrezApp {
         durationSec: this._getMatchElapsedSec(),
       });
       this.prefs.savedGame = null;
-      this.prefs.savedGameUpdatedAt = Date.now();
+      this.prefs.savedGameUpdatedAt = this._nextSavedGameAt();
       savePrefs(this.prefs);
       if (this.cloud.user) this._syncWithCloud('immediate');
     }

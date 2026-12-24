@@ -38,7 +38,7 @@ function makeGameId(ts) {
 function emptyByLevel() {
   const byLevel = {};
   for (const d of DIFFICULTY_LEVELS) {
-    byLevel[d.level] = { wins: 0, losses: 0, draws: 0, fastestWinMoves: null };
+    byLevel[d.level] = { wins: 0, losses: 0, draws: 0, resigns: 0, fastestWinMoves: null };
   }
   return byLevel;
 }
@@ -48,6 +48,7 @@ function emptyOverflow() {
     wins: 0,
     losses: 0,
     draws: 0,
+    resigns: 0,
     bestStreak: 0,
     totalMoves: 0,
     totalCaptures: 0,
@@ -71,6 +72,7 @@ function sanitizeByLevel(raw) {
       wins: posInt(src.wins),
       losses: posInt(src.losses),
       draws: posInt(src.draws),
+      resigns: posInt(src.resigns),
       fastestWinMoves: fw > 0 ? fw : null,
     };
   }
@@ -80,12 +82,12 @@ function sanitizeByLevel(raw) {
 function sanitizeOverflow(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const o = emptyOverflow();
-  for (const k of ['wins', 'losses', 'draws', 'bestStreak', 'totalMoves', 'totalCaptures', 'totalBlunders', 'totalHints', 'totalUndos', 'totalTimeSec']) {
+  for (const k of ['wins', 'losses', 'draws', 'resigns', 'bestStreak', 'totalMoves', 'totalCaptures', 'totalBlunders', 'totalHints', 'totalUndos', 'totalTimeSec']) {
     o[k] = posInt(raw[k]);
   }
   o.lastEvictedTs = posInt(raw.lastEvictedTs, 9e15);
   o.byLevel = sanitizeByLevel(raw.byLevel);
-  const hasAny = o.wins + o.losses + o.draws > 0 || o.lastEvictedTs > 0;
+  const hasAny = o.wins + o.losses + o.draws + o.resigns > 0 || o.lastEvictedTs > 0;
   return hasAny ? o : null;
 }
 
@@ -99,6 +101,9 @@ function foldGameIntoOverflow(overflow, g) {
   } else if (g.result === 'loss') {
     o.losses += 1;
     o.byLevel[g.level].losses += 1;
+  } else if (g.result === 'resign') {
+    o.resigns += 1;
+    o.byLevel[g.level].resigns += 1;
   } else {
     o.draws += 1;
     o.byLevel[g.level].draws += 1;
@@ -120,7 +125,7 @@ function mergeOverflow(a, b) {
   if (!oa) return ob;
   if (!ob) return oa;
   const out = emptyOverflow();
-  for (const k of ['wins', 'losses', 'draws', 'bestStreak', 'totalMoves', 'totalCaptures', 'totalBlunders', 'totalHints', 'totalUndos', 'totalTimeSec']) {
+  for (const k of ['wins', 'losses', 'draws', 'resigns', 'bestStreak', 'totalMoves', 'totalCaptures', 'totalBlunders', 'totalHints', 'totalUndos', 'totalTimeSec']) {
     out[k] = Math.max(oa[k], ob[k]);
   }
   out.lastEvictedTs = Math.max(oa.lastEvictedTs, ob.lastEvictedTs);
@@ -129,6 +134,7 @@ function mergeOverflow(a, b) {
       wins: Math.max(oa.byLevel[d.level].wins, ob.byLevel[d.level].wins),
       losses: Math.max(oa.byLevel[d.level].losses, ob.byLevel[d.level].losses),
       draws: Math.max(oa.byLevel[d.level].draws, ob.byLevel[d.level].draws),
+      resigns: Math.max(oa.byLevel[d.level].resigns, ob.byLevel[d.level].resigns),
       fastestWinMoves: minPositive(oa.byLevel[d.level].fastestWinMoves, ob.byLevel[d.level].fastestWinMoves),
     };
   }
@@ -143,6 +149,7 @@ export function createEmptyStats(resetAt = 0) {
       wins: 0,
       losses: 0,
       draws: 0,
+      resigns: 0,
       currentStreak: 0,
       bestStreak: 0,
       totalMoves: 0,
@@ -173,6 +180,7 @@ function recomputeStats(games, resetAt, pvpGames, overflow) {
     out.totals.wins = ov.wins;
     out.totals.losses = ov.losses;
     out.totals.draws = ov.draws;
+    out.totals.resigns = ov.resigns;
     out.totals.bestStreak = ov.bestStreak;
     out.totals.totalMoves = ov.totalMoves;
     out.totals.totalCaptures = ov.totalCaptures;
@@ -199,6 +207,10 @@ function recomputeStats(games, resetAt, pvpGames, overflow) {
       out.totals.losses += 1;
       streak = 0;
       out.byLevel[g.level].losses += 1;
+    } else if (g.result === 'resign') {
+      out.totals.resigns += 1;
+      streak = 0;
+      out.byLevel[g.level].resigns += 1;
     } else {
       out.totals.draws += 1;
       streak = 0;
@@ -236,8 +248,8 @@ export function sanitizeStats(raw) {
   const games = [];
 
   if (Array.isArray(raw.games)) {
-    const validResults = new Set(['win', 'loss', 'draw']);
-    const validReasons = new Set(['checkmate', 'stalemate', 'repetition', 'insufficient', 'fifty', 'draw']);
+    const validResults = new Set(['win', 'loss', 'draw', 'resign']);
+    const validReasons = new Set(['checkmate', 'stalemate', 'repetition', 'insufficient', 'fifty', 'draw', 'resign']);
     const seen = new Set();
     for (const g of raw.games.slice(0, MAX_RECENT_GAMES * 2)) {
       if (!g || typeof g !== 'object' || !validResults.has(g.result)) continue;
@@ -253,7 +265,7 @@ export function sanitizeStats(raw) {
         id,
         ts,
         result: g.result,
-        reason: validReasons.has(g.reason) ? g.reason : 'draw',
+        reason: validReasons.has(g.reason) ? g.reason : (g.result === 'resign' ? 'resign' : 'draw'),
         level: lvl,
         playerColor: g.playerColor === 'b' ? 'b' : 'w',
         moves,
@@ -271,8 +283,8 @@ export function sanitizeStats(raw) {
 
   // Recompute deterministically from games + overflow; preserve legacy aggregate totals if games was truncated before overflow existed
   const computed = recomputeStats(games, resetAt, posInt(t.pvpGames), overflow);
-  const rawTotal = posInt(t.wins) + posInt(t.losses) + posInt(t.draws);
-  const compTotal = computed.totals.wins + computed.totals.losses + computed.totals.draws;
+  const rawTotal = posInt(t.wins) + posInt(t.losses) + posInt(t.draws) + posInt(t.resigns);
+  const compTotal = computed.totals.wins + computed.totals.losses + computed.totals.draws + computed.totals.resigns;
   if (!overflow && rawTotal > compTotal) {
     for (const k of Object.keys(base.totals)) {
       computed.totals[k] = posInt(t[k]);
@@ -293,11 +305,12 @@ export function recordGame(stats, entry) {
   }
   const ts = posInt(entry.ts, 9e15) || Date.now();
   const lvl = Math.min(DIFFICULTY_LEVELS.length, Math.max(1, posInt(entry.level, 20) || 1));
+  const result = ['win', 'loss', 'draw', 'resign'].includes(entry.result) ? entry.result : 'draw';
   const game = {
     id: typeof entry.id === 'string' && entry.id.trim() ? entry.id.trim().slice(0, 40) : makeGameId(ts),
     ts,
-    result: ['win', 'loss', 'draw'].includes(entry.result) ? entry.result : 'draw',
-    reason: entry.reason || 'draw',
+    result,
+    reason: entry.reason || (result === 'resign' ? 'resign' : 'draw'),
     level: lvl,
     playerColor: entry.playerColor === 'b' ? 'b' : 'w',
     moves: posInt(entry.moves, 999),
@@ -352,24 +365,43 @@ function extractPgnMoves(pgn) {
 
 /**
  * Picks the winning savedGame across two devices.
- * If both are the same game (one PGN is a prefix of the other), picks the longer one
- * so clock skew between an old PC and a phone cannot roll back recent moves.
+ * Uses a per-game monotonic `rev` counter (incremented on every move AND every undo)
+ * so clock skew cannot roll back moves while undos are NEVER overwritten by stale longer PGNs.
  */
 export function mergeSavedGame(localGame, localAt, remoteGame, remoteAt) {
   const lAt = posInt(localAt, 9e15);
   const rAt = posInt(remoteAt, 9e15);
   if (localGame?.pgn && remoteGame?.pgn && localGame.gameMode === remoteGame.gameMode) {
-    const lm = extractPgnMoves(localGame.pgn);
-    const rm = extractPgnMoves(remoteGame.pgn);
-    const minLen = Math.min(lm.length, rm.length);
-    let samePrefix = minLen > 0;
-    for (let i = 0; i < minLen; i++) {
-      if (lm[i] !== rm[i]) { samePrefix = false; break; }
-    }
-    if (samePrefix && lm.length !== rm.length) {
-      return lm.length > rm.length
-        ? { savedGame: localGame, savedGameUpdatedAt: Math.max(lAt, rAt) }
-        : { savedGame: remoteGame, savedGameUpdatedAt: Math.max(lAt, rAt) };
+    if (localGame.gameId && remoteGame.gameId && localGame.gameId === remoteGame.gameId) {
+      const lRev = posInt(localGame.rev);
+      const rRev = posInt(remoteGame.rev);
+      if (lRev !== rRev) {
+        return lRev > rRev
+          ? { savedGame: localGame, savedGameUpdatedAt: Math.max(lAt, rAt) }
+          : { savedGame: remoteGame, savedGameUpdatedAt: Math.max(lAt, rAt) };
+      }
+    } else {
+      const lm = extractPgnMoves(localGame.pgn);
+      const rm = extractPgnMoves(remoteGame.pgn);
+      const minLen = Math.min(lm.length, rm.length);
+      let samePrefix = minLen > 0;
+      for (let i = 0; i < minLen; i++) {
+        if (lm[i] !== rm[i]) { samePrefix = false; break; }
+      }
+      if (samePrefix && lm.length !== rm.length) {
+        const lUndos = posInt(localGame.matchStats?.undosUsed);
+        const rUndos = posInt(remoteGame.matchStats?.undosUsed);
+        // If the shorter PGN has strictly more undos, it is a newer undo — never revert it!
+        if (lm.length < rm.length && lUndos > rUndos) {
+          return { savedGame: localGame, savedGameUpdatedAt: Math.max(lAt, rAt) };
+        }
+        if (rm.length < lm.length && rUndos > lUndos) {
+          return { savedGame: remoteGame, savedGameUpdatedAt: Math.max(lAt, rAt) };
+        }
+        return lm.length > rm.length
+          ? { savedGame: localGame, savedGameUpdatedAt: Math.max(lAt, rAt) }
+          : { savedGame: remoteGame, savedGameUpdatedAt: Math.max(lAt, rAt) };
+      }
     }
   }
   if (rAt > lAt) return { savedGame: remoteGame || null, savedGameUpdatedAt: rAt };
@@ -379,7 +411,7 @@ export function mergeSavedGame(localGame, localAt, remoteGame, remoteAt) {
 export function getDerivedMetrics(stats, completedLessons = []) {
   const s = sanitizeStats(stats);
   const t = s.totals;
-  const totalGames = t.wins + t.losses + t.draws;
+  const totalGames = t.wins + t.losses + t.draws + t.resigns;
   const div = Math.max(1, totalGames);
 
   let highestLevelWon = 0;
@@ -404,10 +436,11 @@ export function getDerivedMetrics(stats, completedLessons = []) {
 
     const devName = g.device || 'Anterior / sem tag';
     let dev = deviceMap.get(devName);
-    if (!dev) { dev = { device: devName, wins: 0, losses: 0, draws: 0, total: 0 }; deviceMap.set(devName, dev); }
+    if (!dev) { dev = { device: devName, wins: 0, losses: 0, draws: 0, resigns: 0, total: 0 }; deviceMap.set(devName, dev); }
     dev.total += 1;
     if (g.result === 'win') dev.wins += 1;
     else if (g.result === 'loss') dev.losses += 1;
+    else if (g.result === 'resign') dev.resigns += 1;
     else dev.draws += 1;
   }
   const byDevice = Array.from(deviceMap.values()).sort((a, b) => b.total - a.total || a.device.localeCompare(b.device));
@@ -459,8 +492,8 @@ export function generateStatsTips(stats, completedLessons = [], currentLevel = 2
     return tips;
   }
 
-  const curRow = s.byLevel[currentLevel] || { wins: 0, losses: 0, draws: 0 };
-  const curTotal = curRow.wins + curRow.losses + curRow.draws;
+  const curRow = s.byLevel[currentLevel] || { wins: 0, losses: 0, draws: 0, resigns: 0 };
+  const curTotal = curRow.wins + curRow.losses + curRow.draws + curRow.resigns;
   const curMeta = DIFFICULTY_LEVELS.find((d) => d.level === currentLevel);
   const nextMeta = DIFFICULTY_LEVELS.find((d) => d.level === currentLevel + 1);
   const prevMeta = DIFFICULTY_LEVELS.find((d) => d.level === currentLevel - 1);
@@ -472,17 +505,25 @@ export function generateStatsTips(stats, completedLessons = [], currentLevel = 2
       title: `Pronto para o Nível ${nextMeta.level} (${nextMeta.name})!`,
       body: `Você venceu ${curRow.wins} de ${curTotal} partidas no Nível ${currentLevel} (${Math.round((curRow.wins / curTotal) * 100)}%). Experimente subir um degrau nas Configurações.`,
     });
-  } else if (recentSameLvl.length === 3 && recentSameLvl.every((g) => g.result === 'loss') && prevMeta) {
+  } else if (recentSameLvl.length === 3 && recentSameLvl.every((g) => g.result === 'loss' || g.result === 'resign') && prevMeta) {
     tips.push({
       tone: 'warning',
       title: `Que tal aquecer no Nível ${prevMeta.level} (${prevMeta.name})?`,
-      body: `Foram 3 derrotas seguidas no Nível ${currentLevel} (${curMeta?.name || ''}). Voltar um nível por algumas partidas ajuda a consolidar o ritmo.`,
+      body: `Foram 3 partidas seguidas sem vitória no Nível ${currentLevel} (${curMeta?.name || ''}). Voltar um nível por algumas partidas ajuda a consolidar o ritmo.`,
     });
   } else if (s.totals.currentStreak >= 3) {
     tips.push({
       tone: 'success',
       title: `Ótima fase: ${s.totals.currentStreak} vitórias seguidas!`,
       body: 'Continue desenvolvendo cavalos e bispos antes da rainha e faça o roque cedo para manter a sequência.',
+    });
+  }
+
+  if (s.totals.resigns >= 2 && s.totals.resigns / m.totalGames >= 0.35) {
+    tips.push({
+      tone: 'info',
+      title: 'Tente levar mais partidas até o fim',
+      body: `Você desistiu de ${s.totals.resigns} de ${m.totalGames} partidas. Mesmo quando parece difícil, continuar jogando treina defesa e ajuda a virar jogos!`,
     });
   }
 
