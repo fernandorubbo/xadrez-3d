@@ -626,6 +626,33 @@ export class SoundEngine {
     } else if (['sword_slam', 'mace_slam', 'griffin_dive', 'serpent_lunge', 'spear_sweep'].includes(attackStyle)) {
       this._tone(60, d, { type: 'triangle', gain: 0.16, endFreq: 112, attack: d * 0.3, wet: 0.45 });
       this._horn(color === 'w' ? 246.94 : 92.5, d, { gain: 0.09, attack: d * 0.25, dest: this.sfxGain });
+    } else if (attackStyle === 'western_colt') {
+      // Crisp double-click Colt Peacemaker hammer cock + tense acoustic guitar harmonic
+      this._noise(0.03, { filterType: 'bandpass', freq: 3400, q: 4.5, gain: 0.16, delay: 0.08 });
+      this._noise(0.035, { filterType: 'bandpass', freq: 4200, q: 5.0, gain: 0.2, delay: 0.19 });
+      this._guitarPluck(color === 'w' ? 293.66 : 146.83, 0.75, { gain: 0.08, delay: 0.02, dest: this.sfxGain, wet: 0.55 });
+    } else if (attackStyle === 'western_lasso') {
+      // Airy lasso whirl + rope whip crack
+      this._noise(d * 0.85, { filterType: 'bandpass', freq: 520, endFreq: 2100, q: 3.2, gain: 0.18, wet: 0.35 });
+      this._noise(0.08, { filterType: 'bandpass', freq: 3200, endFreq: 950, q: 2.2, gain: 0.24, delay: d * 0.55 });
+    } else if (attackStyle === 'western_mustang') {
+      // Dramatic spectral stallion whinny (expressive pitched sweep with vibrato feel) + sand hoof buildup
+      this._tone(580, 0.22, { type: 'sawtooth', gain: 0.09, endFreq: 1080, attack: 0.03, wet: 0.55 });
+      this._tone(1040, 0.32, { type: 'triangle', gain: 0.1, delay: 0.16, endFreq: 420, wet: 0.55 });
+      this._noise(d * 0.8, { filterType: 'bandpass', freq: 720, endFreq: 1550, q: 2.4, gain: 0.15, wet: 0.4 });
+    } else if (attackStyle === 'western_cannon') {
+      // Sizzling black-powder fuse + heavy iron rumble
+      this._noise(d * 0.9, { filterType: 'highpass', freq: 3600, gain: 0.11, wet: 0.2 });
+      this._tone(68, d * 0.7, { type: 'triangle', gain: 0.14, endFreq: 96, attack: 0.08, wet: 0.35 });
+    } else if (attackStyle === 'western_winchester') {
+      // Classic metallic Winchester lever-action cycle ("clack-clack!") + subtle glint chime
+      this._noise(0.035, { filterType: 'bandpass', freq: 2900, q: 4.5, gain: 0.18, delay: 0.06 });
+      this._tone(1520, 0.05, { type: 'triangle', gain: 0.08, delay: 0.06, endFreq: 920 });
+      this._noise(0.04, { filterType: 'bandpass', freq: 3800, q: 5.5, gain: 0.22, delay: 0.18 });
+      this._tone(2180, 0.14, { type: 'sine', gain: 0.055, delay: 0.28, wet: 0.5 });
+    } else if (attackStyle === 'western_dynamite') {
+      // Sparkling dynamite fuse hiss during arc flight
+      this._noise(d * 0.95, { filterType: 'bandpass', freq: 4400, endFreq: 5600, q: 1.8, gain: 0.14, wet: 0.2 });
     } else {
       // 3-partial metallic steel sword/spear/cleaver draw ring
       const base = color === 'w' ? 1180 : 760;
@@ -657,6 +684,49 @@ export class SoundEngine {
     this.unlock();
     if (this.profile === 'classic' || attackStyle === 'classic_tap') {
       this._woodClick(0.3, 150);
+      return;
+    }
+    if (attackStyle === 'western_colt') {
+      // Deep Colt Peacemaker canyon gunshot + rolling desert echo + western guitar chord sting
+      this._noise(0.28, { filterType: 'lowpass', freq: 2600, endFreq: 240, gain: 0.42, wet: 0.65 });
+      this._tone(165, 0.24, { type: 'sine', gain: 0.4, endFreq: 34, wet: 0.55 });
+      this._noise(0.18, { filterType: 'bandpass', freq: 1100, endFreq: 380, q: 1.4, gain: 0.16, delay: 0.16, wet: 0.7 });
+      this._guitarPluck(color === 'w' ? 293.66 : 146.83, 1.15, { gain: 0.09, delay: 0.08, dest: this.sfxGain, wet: 0.55 });
+      return;
+    }
+    if (attackStyle === 'western_lasso') {
+      // Crisp single fan-fire revolver crack (called 3x in rapid sequence!)
+      this._noise(0.14, { filterType: 'bandpass', freq: 2400, endFreq: 420, q: 1.2, gain: 0.34, wet: 0.45 });
+      this._tone(210, 0.13, { type: 'sine', gain: 0.28, endFreq: 48, wet: 0.4 });
+      return;
+    }
+    if (attackStyle === 'western_mustang') {
+      // Seismic double-hoof desert stomp + dusty shockwave rumble
+      this._tone(115, 0.44, { type: 'sine', gain: 0.44, endFreq: 26, wet: 0.5 });
+      this._noise(0.38, { filterType: 'lowpass', freq: 720, endFreq: 110, gain: 0.38, wet: 0.5 });
+      this._tone(180, 0.16, { type: 'triangle', gain: 0.22, delay: 0.04, endFreq: 44, wet: 0.35 });
+      return;
+    }
+    if (attackStyle === 'western_cannon') {
+      // Heavy frontier fort bronze cannon boom + fiery blast echo
+      this._tone(88, 0.62, { type: 'sine', gain: 0.48, endFreq: 22, wet: 0.65 });
+      this._noise(0.55, { filterType: 'lowpass', freq: 950, endFreq: 95, gain: 0.42, wet: 0.65 });
+      this._noise(0.28, { filterType: 'bandpass', freq: 1650, endFreq: 380, q: 1.0, gain: 0.2, delay: 0.06, wet: 0.5 });
+      return;
+    }
+    if (attackStyle === 'western_winchester') {
+      // Sharp Winchester rifle crack + classic Spaghetti Western canyon ricochet ("piiuuu!")
+      this._noise(0.2, { filterType: 'highpass', freq: 950, gain: 0.36, wet: 0.55 });
+      this._tone(240, 0.16, { type: 'sine', gain: 0.34, endFreq: 46, wet: 0.45 });
+      this._tone(2650, 0.34, { type: 'sine', gain: 0.12, delay: 0.06, endFreq: 680, wet: 0.65 });
+      this._tone(1980, 0.26, { type: 'triangle', gain: 0.06, delay: 0.08, endFreq: 520, wet: 0.6 });
+      return;
+    }
+    if (attackStyle === 'western_dynamite') {
+      // Punchy compact dynamite bang + tumbling sandstone gravel
+      this._tone(125, 0.36, { type: 'sine', gain: 0.42, endFreq: 30, wet: 0.5 });
+      this._noise(0.34, { filterType: 'lowpass', freq: 1800, endFreq: 160, gain: 0.38, wet: 0.5 });
+      this._noise(0.18, { filterType: 'bandpass', freq: 2900, endFreq: 1200, q: 1.6, gain: 0.16, delay: 0.12, wet: 0.35 });
       return;
     }
     if (attackStyle === 'western_duel') {
