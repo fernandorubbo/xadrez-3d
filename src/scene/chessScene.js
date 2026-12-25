@@ -713,56 +713,113 @@ export class ChessScene {
 
   /**
    * Computes the best unobstructed cinematic side-angle around a clash,
-   * scoring candidates so the camera smoothly orbits and rises/drops into place!
+   * sizing camera distance to guarantee both attacker and victim fit cleanly
+   * inside the viewport on both desktop widescreen and mobile portrait.
    */
-  _pickBestAttackCamera(fromPos, toPos, excludeSquares = new Set()) {
-    const mid = new THREE.Vector3().lerpVectors(fromPos, toPos, 0.56);
-    mid.y = 0.72;
-    const dir = new THREE.Vector3().subVectors(toPos, fromPos).setY(0);
-    if (dir.lengthSq() < 0.001) dir.set(0, 0, -1);
+  _pickBestAttackCamera(attPos, vicPos, excludeSquares = new Set(), {
+    attH = 1.45,
+    vicH = 1.45,
+    fallbackDir = null,
+  } = {}) {
+    const mid = new THREE.Vector3().lerpVectors(attPos, vicPos, 0.5);
+    const maxH = Math.max(attH, vicH, 1.15);
+    mid.y = Math.max(0.68, maxH * 0.46);
+
+    const dir = new THREE.Vector3().subVectors(vicPos, attPos).setY(0);
+    if (dir.lengthSq() < 0.001) {
+      if (fallbackDir && fallbackDir.lengthSq() > 0.001) dir.copy(fallbackDir).setY(0);
+      else dir.set(0, 0, -1);
+    }
     dir.normalize();
     const perp = new THREE.Vector3(-dir.z, 0, dir.x);
 
+    const aspect = Math.max(0.42, this._getViewportAspect());
+    const tanV = Math.tan(THREE.MathUtils.degToRad((this.camera?.fov || 42) * 0.5));
+    const tanH = tanV * aspect;
+
+    // 4 key bounding points covering both combatants from pedestal to crown/spire
+    const keyPoints = [
+      new THREE.Vector3(attPos.x, 0.04, attPos.z),
+      new THREE.Vector3(attPos.x, attH + 0.14, attPos.z),
+      new THREE.Vector3(vicPos.x, 0.04, vicPos.z),
+      new THREE.Vector3(vicPos.x, vicH + 0.14, vicPos.z),
+    ];
+    // Line-of-sight targets: midpoint + both combatants' torsos
+    const sightTargets = [
+      mid,
+      new THREE.Vector3(attPos.x, attH * 0.52, attPos.z),
+      new THREE.Vector3(vicPos.x, vicH * 0.52, vicPos.z),
+    ];
+
+    const worldUp = new THREE.Vector3(0, 1, 0);
     const curAz = Math.atan2(this.camera.position.x - mid.x, this.camera.position.z - mid.z);
     const candidates = [];
 
     const isStandee = this.pieceStyle === 'standee';
-    const sideWeight = isStandee ? 0.62 : 1.0;
-    const diagChoices = isStandee ? [-0.78, 0.78] : [-0.32, 0.28];
+    const sideWeight = isStandee ? 0.72 : 1.0;
+    const diagChoices = isStandee ? [-0.66, 0.66] : [-0.26, 0.24];
+    const padX = 0.54;
+    const padY = 0.14;
+    const marginH = 0.80;
+    const marginV = 0.80;
 
     for (const sideSign of [-1, 1]) {
       for (const diag of diagChoices) {
-        for (const elev of [1.65, 2.55]) {
-          const dist = 3.55 + (elev > 2 ? 0.5 : 0);
-          const offset = perp.clone().multiplyScalar(sideSign * sideWeight * dist).addScaledVector(dir, diag * dist);
-          const pos = new THREE.Vector3(mid.x + offset.x, elev, mid.z + offset.z);
+        const horiz = perp.clone().multiplyScalar(sideSign * sideWeight).addScaledVector(dir, diag).normalize();
+        for (const elevDeg of [22, 33, 44]) {
+          const elevRad = THREE.MathUtils.degToRad(elevDeg);
+          const cosE = Math.cos(elevRad);
+          const sinE = Math.sin(elevRad);
+          // Unit vector pointing from mid -> camera
+          const u = new THREE.Vector3(horiz.x * cosE, sinE, horiz.z * cosE);
+          const fwd = u.clone().negate();
+          const right = new THREE.Vector3().crossVectors(fwd, worldUp).normalize();
+          const up = new THREE.Vector3().crossVectors(right, fwd).normalize();
 
-          // Keep comfortably inside the chamber / arena
+          // Exact closed-form distance so all 4 bounding points stay inside frustum margins
+          let reqDist = 4.0;
+          for (const pt of keyPoints) {
+            const q = pt.clone().sub(mid);
+            const qAlong = q.dot(u);
+            const dh = (Math.abs(q.dot(right)) + padX) / (tanH * marginH) + qAlong;
+            const dv = (Math.abs(q.dot(up)) + padY) / (tanV * marginV) + qAlong;
+            if (dh > reqDist) reqDist = dh;
+            if (dv > reqDist) reqDist = dv;
+          }
+          const dist = Math.min(12.5, reqDist);
+          const pos = mid.clone().addScaledVector(u, dist);
+
+          // Keep comfortably inside the chamber / arena walls
           const radial = Math.hypot(pos.x, pos.z);
-          let penalty = radial > 7.8 ? (radial - 7.8) * 4 : 0;
+          let penalty = radial > 13.0 ? (radial - 13.0) * 3.5 : 0;
 
-          // Penalize other pieces blocking the line of sight to `mid`
-          const seg = new THREE.Vector3().subVectors(mid, pos);
-          const segLen = seg.length();
-          const segDir = seg.clone().divideScalar(segLen);
-          for (const [sq, p] of this.pieces.entries()) {
-            if (excludeSquares.has(sq)) continue;
-            const toP = new THREE.Vector3(p.position.x - pos.x, 0.8 - pos.y, p.position.z - pos.z);
-            const proj = toP.dot(segDir);
-            if (proj > 0.3 && proj < segLen - 0.5) {
-              const closest = toP.addScaledVector(segDir, -proj).length();
-              if (closest < 0.78) penalty += (0.78 - closest) * 12;
+          // Penalize other pieces blocking line of sight to attacker, victim, or clash midpoint
+          for (const targetPt of sightTargets) {
+            const seg = new THREE.Vector3().subVectors(targetPt, pos);
+            const segLen = seg.length();
+            if (segLen < 0.01) continue;
+            const segDir = seg.divideScalar(segLen);
+            for (const [sq, p] of this.pieces.entries()) {
+              if (excludeSquares.has(sq)) continue;
+              const pH = PIECE_HEIGHTS[p.userData?.type] || 1.2;
+              const toP = new THREE.Vector3(p.position.x - pos.x, pH * 0.52 - pos.y, p.position.z - pos.z);
+              const proj = toP.dot(segDir);
+              if (proj > 0.2 && proj < segLen - 0.35) {
+                const closest = toP.addScaledVector(segDir, -proj).length();
+                if (closest < 0.72) penalty += (0.72 - closest) * 14;
+              }
             }
           }
 
-          // Prefer graceful noticeable orbit (30..125 deg) without flipping dizzyingly 180 deg
+          // Prefer graceful noticeable orbit (20..130 deg) without flipping dizzyingly 180 deg
           const candAz = Math.atan2(pos.x - mid.x, pos.z - mid.z);
           const swing = Math.abs(shortestAngleDelta(curAz, candAz));
-          if (swing < 0.45) penalty += 2.2;
+          if (swing < 0.35) penalty += 1.6;
           if (swing > 2.25) penalty += (swing - 2.25) * 4;
-          // Slight preference for low heroic elevation
-          if (elev < 2.0) penalty -= 0.6;
-          penalty += Math.random() * 0.45; // gentle variety across captures
+          // Gentle preference for dramatic low/mid heroic angle when unobstructed
+          if (elevDeg <= 24) penalty -= 0.65;
+          else if (elevDeg <= 35) penalty -= 0.35;
+          penalty += Math.random() * 0.35;
 
           candidates.push({ pos, target: mid, penalty });
         }
@@ -873,6 +930,24 @@ export class ChessScene {
     const pieceSpec = this.theme.pieces[move.color][move.piece];
     const attFac = this.theme.factions[move.color];
     const isRanged = ['beam_cast', 'ring_pulse', 'lava_fissure', 'beacon_beam'].includes(pieceSpec.attackStyle);
+    const arch = pieceSpec.archetype;
+    const isWandCaster = WAND_CASTERS.has(arch);
+    const isRonKnight = arch === 'hp_w_knight';
+    const isHagrid = arch === 'hp_w_rook';
+    const isCelebrimbor = arch === 'rop_w_bishop';
+    const isDweller = arch === 'rop_b_queen';
+    const isAzkaban = arch === 'hp_b_rook';
+    const isSpellRanged = isRanged || isWandCaster || isDweller || isAzkaban;
+
+    const unitDir = dist > 0.001 ? dir.clone().normalize() : new THREE.Vector3(0, 0, -1);
+    const stopDist = pieceSpec.attackStyle === 'western_duel'
+      ? Math.min(dist, 0.92)
+      : isSpellRanged
+        ? Math.min(dist, 1.75)
+        : Math.min(dist, 0.84);
+    const engagePos = victim ? victimPos.clone().addScaledVector(unitDir, -stopDist) : toPos;
+    const attH = PIECE_HEIGHTS[move.piece] || 1.2;
+    const vicH = victim ? (PIECE_HEIGHTS[victim.userData.type] || 1.2) : attH;
 
     // Should we launch the dynamic orbiting cinematic camera? (Skipped for ultra-light Classic theme)
     const shouldSwoop = !this.theme.isClassic && cfg.dynamicCamera && (
@@ -885,7 +960,12 @@ export class ChessScene {
     let camPromise = null;
     if (shouldSwoop) {
       savedCam = { pos: this.camera.position.clone(), target: this.controls.target.clone() };
-      const best = this._pickBestAttackCamera(fromPos, victimPos, new Set([move.from, capturedSq].filter(Boolean)));
+      const best = this._pickBestAttackCamera(
+        victim ? engagePos : toPos,
+        victim ? victimPos : toPos,
+        new Set([move.from, capturedSq].filter(Boolean)),
+        { attH, vicH, fallbackDir: unitDir }
+      );
       camPromise = this._swoopCameraTo(best.pos, best.target, 0.82);
     }
 
@@ -991,9 +1071,6 @@ export class ChessScene {
       this.pieces.delete(capturedSq);
     } else if (victim && pieceSpec.attackStyle === 'western_duel') {
       // Classy tactile Spaghetti Western showdown capture: close in, brief tension lean, punchy impact + desert dust burst
-      const unitDir = dir.length() > 0.001 ? dir.clone().normalize() : new THREE.Vector3(0, 0, -1);
-      const stopDist = Math.min(dist, 0.92);
-      const engagePos = victimPos.clone().addScaledVector(unitDir, -stopDist);
       if (engagePos.distanceTo(fromPos) > 0.15) {
         await moveSegment(fromPos, engagePos);
       }
@@ -1038,19 +1115,6 @@ export class ChessScene {
       await moveSegment(attacker.position.clone(), toPos);
       resetPiecePose(attacker);
     } else if (victim) {
-      const arch = pieceSpec.archetype;
-      const isWandCaster = WAND_CASTERS.has(arch);
-      const isRonKnight = arch === 'hp_w_knight';
-      const isHagrid = arch === 'hp_w_rook';
-      const isCelebrimbor = arch === 'rop_w_bishop';
-      const isDweller = arch === 'rop_b_queen';
-      const isAzkaban = arch === 'hp_b_rook';
-      const isSpellRanged = isRanged || isWandCaster || isDweller || isAzkaban;
-
-      const unitDir = dir.length() > 0.001 ? dir.clone().normalize() : new THREE.Vector3(0, 0, -1);
-      const stopDist = isSpellRanged ? Math.min(dist, 2.55) : Math.min(dist, 0.84);
-      const engagePos = victimPos.clone().addScaledVector(unitDir, -stopDist);
-
       if (engagePos.distanceTo(fromPos) > 0.15) {
         await moveSegment(fromPos, engagePos);
       }
@@ -1068,8 +1132,6 @@ export class ChessScene {
       const style = pieceSpec.attackStyle;
       const wBase = attacker.userData.baseWeaponRot;
       const wlBase = attacker.userData.baseWeaponLRot;
-      const attH = { k: 1.86, q: 1.66, b: 1.44, n: 1.38, r: 1.26, p: 0.96 }[move.piece] || 1.0;
-      const vicH = { k: 1.86, q: 1.66, b: 1.44, n: 1.38, r: 1.26, p: 0.96 }[victim.userData.type] || 1.0;
 
       // Per-character spell/weapon colors (Harry scarlet-gold, Voldemort emerald, Gandalf pure white-gold, Sting sky-blue, etc.)
       const fxMain = arch === 'hp_w_bishop' ? 0xff5a36
