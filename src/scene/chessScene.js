@@ -283,18 +283,20 @@ export class ChessScene {
     this.controls.update();
 
     this.controls.addEventListener('start', () => {
+      if (this._inCinematicSwoop) return;
       this._cameraUserInterrupted = true;
       this._userMovedCamera = true;
       if (this._cameraAnimCancel) {
         this._cameraAnimCancel();
         this._cameraAnimCancel = null;
+        this._cameraAnimTarget = null;
       }
     });
 
     this.controls.addEventListener('end', () => {
       if (!this._userMovedCamera) return;
       this._userMovedCamera = false;
-      if (this._isBusy || this._cameraAnimCancel) return;
+      if (this._isBusy || this._inCinematicSwoop || this._cameraAnimCancel) return;
       this._scheduleCameraSave();
     });
 
@@ -654,13 +656,20 @@ export class ChessScene {
 
   setOrientation(playerColor, animate = true, { useDefault = false } = {}) {
     this.playerColor = playerColor;
+    this._cameraResetRequested = true;
     this._applyResponsiveCamera();
     const bucket = this._getOrientationBucket();
     const saved = useDefault ? null : this._getSavedPoseForBucket(bucket, playerColor);
     const { targetPos, targetLook } = saved || this._computeHomeCamera(playerColor);
     if (!animate) {
+      if (this._cameraAnimCancel) {
+        this._cameraAnimCancel();
+        this._cameraAnimCancel = null;
+        this._cameraAnimTarget = null;
+      }
       this.camera.position.copy(targetPos);
       this.controls.target.copy(targetLook);
+      this.camera.lookAt(targetLook);
       this.controls.update();
       return;
     }
@@ -777,7 +786,7 @@ export class ChessScene {
           const up = new THREE.Vector3().crossVectors(right, fwd).normalize();
 
           // Exact closed-form distance so all 4 bounding points stay inside frustum margins
-          let reqDist = 4.0;
+          let reqDist = 4.25;
           for (const pt of keyPoints) {
             const q = pt.clone().sub(mid);
             const qAlong = q.dot(u);
@@ -837,6 +846,7 @@ export class ChessScene {
     if (this._cameraAnimCancel) this._cameraAnimCancel();
     let cancelled = false;
     this._cameraAnimCancel = () => { cancelled = true; };
+    this._cameraAnimTarget = { pos: targetPos.clone(), target: targetLook.clone() };
 
     const startPos = this.camera.position.clone();
     const startLook = this.controls.target.clone();
@@ -850,7 +860,6 @@ export class ChessScene {
     const dAz = shortestAngleDelta(startAz, endAz);
     const startY = startPos.y;
     const endY = targetPos.y;
-    const prevDamp = this.controls.enableDamping;
     this.controls.enableDamping = false;
 
     return runTween(duration, (t) => {
@@ -866,8 +875,14 @@ export class ChessScene {
       this.controls.target.copy(look);
       this.camera.lookAt(look);
     }).then(() => {
-      this.controls.enableDamping = prevDamp;
-      if (!cancelled) this._cameraAnimCancel = null;
+      if (!cancelled) {
+        this.camera.position.copy(targetPos);
+        this.controls.target.copy(targetLook);
+        this.camera.lookAt(targetLook);
+        this.controls.enableDamping = this.resolvedQuality !== 'low';
+        this._cameraAnimCancel = null;
+        this._cameraAnimTarget = null;
+      }
     });
   }
 
@@ -878,13 +893,16 @@ export class ChessScene {
   async animateMove(move, { isCheck = false, isCheckmate = false, nextBoard } = {}) {
     this._isBusy = true;
     this._cameraUserInterrupted = false;
+    this._cameraResetRequested = false;
     const boardGen = this._boardGen || 0;
     try {
-      await this._animateMoveInner(move, { isCheck, isCheckmate, nextBoard });
+      await this._animateMoveInner(move, { isCheck, isCheckmate, nextBoard, boardGen });
     } finally {
       if (nextBoard && (this._boardGen || 0) === boardGen && this._isBoardOutOfSync(nextBoard)) {
         this.syncBoard(nextBoard);
       }
+      this._inCinematicSwoop = false;
+      if (this.controls) this.controls.enabled = true;
       this._isBusy = false;
     }
   }
@@ -906,7 +924,7 @@ export class ChessScene {
     return this.pieces.size !== expected;
   }
 
-  async _animateMoveInner(move, { isCheck = false, isCheckmate = false, nextBoard } = {}) {
+  async _animateMoveInner(move, { isCheck = false, isCheckmate = false, nextBoard, boardGen = 0 } = {}) {
     const cfg = SPEED_CONFIG[this.speedMode] || SPEED_CONFIG.cinematic;
     const attacker = this.pieces.get(move.from);
     if (!attacker) {
@@ -959,7 +977,12 @@ export class ChessScene {
     let savedCam = null;
     let camPromise = null;
     if (shouldSwoop) {
-      savedCam = { pos: this.camera.position.clone(), target: this.controls.target.clone() };
+      // Save the true resting camera pose (if a previous swoop was finishing, use its destination)
+      savedCam = this._cameraAnimTarget
+        ? { pos: this._cameraAnimTarget.pos.clone(), target: this._cameraAnimTarget.target.clone() }
+        : { pos: this.camera.position.clone(), target: this.controls.target.clone() };
+      this._inCinematicSwoop = true;
+      if (this.controls) this.controls.enabled = false;
       const best = this._pickBestAttackCamera(
         victim ? engagePos : toPos,
         victim ? victimPos : toPos,
@@ -969,6 +992,7 @@ export class ChessScene {
       camPromise = this._swoopCameraTo(best.pos, best.target, 0.82);
     }
 
+    try {
     // 1. Face target smoothly
     await runTween(0.14 * cfg.moveMult, (t) => {
       attacker.rotation.y = startYaw + shortestAngleDelta(startYaw, moveYaw) * easeOutCubic(t);
@@ -1094,9 +1118,9 @@ export class ChessScene {
       });
 
       this._shake = Math.max(this._shake, 0.09);
-      this.effects.spawnShockwave(victimPos, attFac.vfxColor, { maxR: 1.65, duration: 0.45 });
+      this.effects.spawnShockwave(victimPos, attFac.vfxColor, { maxRadius: 1.65, duration: 0.45 });
       this.effects.spawnDustPuff(victimPos, 0xd9a466, { count: 14, scale: 0.22, duration: 0.72 });
-      this.effects.spawnImpactSparks(victimPos.clone().add(new THREE.Vector3(0, 0.55, 0)), attFac.vfxColor, attFac.vfxSecondary, { count: 18, speed: 3.4 });
+      this.effects.spawnImpactFlash(victimPos, attFac.vfxColor, attFac.vfxSecondary, { y: 0.58, radius: 0.58, duration: 0.36 });
 
       // Victim topples backward into the desert dust and fades out
       const vicStart = victim.position.clone();
@@ -1706,10 +1730,19 @@ export class ChessScene {
       this.sound?.playCheck(move.color);
     }
 
-    // 6. Glide camera back smoothly if it swooped (and wasn't interrupted by user drag)
-    if (savedCam && !isCheckmate && !this._cameraUserInterrupted) {
-      await runTween(0.32, () => {});
-      await this._swoopCameraTo(savedCam.pos, savedCam.target, 0.82);
+    } finally {
+      // 6. Always glide camera smoothly back to its exact pre-attack pose unless checkmate or user reset
+      if (savedCam && !this._disposed && !isCheckmate && !this._cameraResetRequested && (this._boardGen || 0) === boardGen) {
+        await runTween(0.28, () => {});
+        if (!this._disposed && !this._cameraResetRequested && (this._boardGen || 0) === boardGen) {
+          await this._swoopCameraTo(savedCam.pos, savedCam.target, 0.78);
+        }
+      }
+      this._inCinematicSwoop = false;
+      if (this.controls) {
+        this.controls.enabled = true;
+        this.controls.update();
+      }
     }
   }
 
@@ -1889,7 +1922,9 @@ export class ChessScene {
     }
 
     this.effects.update(time, dt);
-    this.controls.update();
+    if (!this._cameraAnimCancel) {
+      this.controls.update();
+    }
 
     // Micro impact shake
     if (this._shake > 0.002) {
