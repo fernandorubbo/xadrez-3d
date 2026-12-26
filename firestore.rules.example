@@ -176,11 +176,11 @@ service cloud.firestore {
         && prev.pendingOutcome == null
         && prev.undoRequest != null
         && seat != ''
-        && prev.undoRequest.by != seat
         && next.undoRequest == null
         && (
           diff.hasOnly(['undoRequest', 'updatedAt'])
-          || (diff.hasOnly(['pgn', 'turn', 'ply', 'lastMove', 'undoRequest', 'updatedAt'])
+          || (prev.undoRequest.by != seat
+            && diff.hasOnly(['pgn', 'turn', 'ply', 'lastMove', 'undoRequest', 'updatedAt'])
             && prev.ply == prev.undoRequest.atPly
             && next.ply is int && next.ply == prev.ply - 1
             && next.turn in ['w', 'b'] && next.turn != prev.turn

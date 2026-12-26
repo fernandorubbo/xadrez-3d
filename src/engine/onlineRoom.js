@@ -536,6 +536,16 @@ export class OnlineRoomClient {
     });
   }
 
+  async cancelUndo({ expectedRound }) {
+    if (!this.roomId || !this.myColor) throw new Error('not-in-room');
+    return this._adapter.runTx(this.roomId, (cur) => {
+      const mySeat = this.getMySeat(cur);
+      if (!mySeat || cur.matchRound !== expectedRound || !cur.undoRequest) return { patch: null, result: cur };
+      if (cur.undoRequest.by !== mySeat) return { patch: null, result: cur };
+      return { patch: { undoRequest: null }, result: { ...cur, undoRequest: null } };
+    });
+  }
+
   async respondUndo({ accept, nextPgn = '', nextTurn = 'w', nextPly = 0, nextLastMove = null, expectedRound }) {
     if (!this.roomId || !this.myColor) throw new Error('not-in-room');
     return this._adapter.runTx(this.roomId, (cur) => {

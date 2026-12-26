@@ -544,7 +544,12 @@ class XadrezApp {
       if (this.activeLesson) {
         this.activeLesson = null;
         if (!this._restoreSavedGame()) this.startNewGame({ animateCamera: false, clearSaved: false });
+      } else if (this.isOnline && this.online.room?.undoRequest && this._coachUndoKind === 'sent') {
+        this._cancelOnlineUndo();
+      } else if (this.isOnline && this.online.room?.undoRequest && this._coachUndoKind === 'received') {
+        this._respondOnlineUndo(false);
       } else {
+        this._coachUndoKind = null;
         this.awaitingCoachDecision = false;
         this.dom.coachCard.hidden = true;
         if (this.isVsAI && !this.aiThinking && !this.busy && !this.chess.isGameOver() && this.chess.turn() !== this.playerColor) {
@@ -1941,7 +1946,11 @@ class XadrezApp {
       return;
     }
     if (this.isOnline) {
-      this._requestOnlineUndo();
+      if (this.online.room?.undoRequest?.by === this.online.myColor) {
+        this._cancelOnlineUndo();
+      } else {
+        this._requestOnlineUndo();
+      }
       return;
     }
     if (this.isVsAI && !this._hasHumanMovedInCurrentGame()) return;
@@ -2051,7 +2060,8 @@ class XadrezApp {
     }
   }
 
-  _showCoach({ tag = 'Treinador', title = '', lines = [], actions = [], variant = '' }) {
+  _showCoach({ tag = 'Treinador', title = '', lines = [], actions = [], variant = '', undoKind = null }) {
+    this._coachUndoKind = undoKind;
     this.dom.hoverPill.hidden = true;
     this.dom.coachCard.className = `coach-card${variant ? ` is-${variant}` : ''}`;
     this.dom.coachTag.textContent = tag;
@@ -2179,12 +2189,16 @@ class XadrezApp {
       this.dom.capturedBar.textContent = [lostByB.join(''), lostByW.join('')].filter(Boolean).join('   ');
     }
 
+    const myPendingUndo = this.isOnline
+      && this.online.room?.status === 'playing'
+      && this.online.room?.undoRequest?.by === this.online.myColor;
     const canUndo = this.activeLesson
       ? true
       : this.isOnline
-        ? (this.online.room?.status === 'playing' && this.chess.history().length > 0 && !this.online.room?.undoRequest)
+        ? (this.online.room?.status === 'playing' && this.chess.history().length > 0 && (!this.online.room?.undoRequest || myPendingUndo))
         : (this.isVsAI ? this._hasHumanMovedInCurrentGame() : this.chess.history().length > 0);
     this.dom.btnUndo.disabled = this.busy || !canUndo;
+    this.dom.btnUndo.title = myPendingUndo ? 'Cancelar pedido de desfazer' : 'Desfazer último lance';
 
     if (this.isOnline) {
       const allowHints = Boolean(this.online.room?.allowHints);
@@ -2868,6 +2882,8 @@ class XadrezApp {
     this._onlineRoundRecorded = null;
     this._onlinePendingRoom = null;
     this._onlineUndoToastPly = -1;
+    this._onlineUndoSelfCanceled = false;
+    this._coachUndoKind = null;
     this.matchStats = this._newMatchStats();
 
     this.scene.syncBoard(this.chess.board());
@@ -2881,9 +2897,13 @@ class XadrezApp {
     if (room.status === 'finished' && room.result) {
       this._recordOnlineMatchResult(room, myColor);
       this._showOnlineGameOver(room, myColor);
-    } else if (room.undoRequest && room.status === 'playing' && room.undoRequest.by !== myColor) {
-      this._onlineUndoToastPly = room.undoRequest.atPly;
-      this._showOnlineUndoPrompt(room, myColor);
+    } else if (room.undoRequest && room.status === 'playing') {
+      if (room.undoRequest.by !== myColor) {
+        this._onlineUndoToastPly = room.undoRequest.atPly;
+        this._showOnlineUndoPrompt(room, myColor);
+      } else {
+        this._showOnlineUndoSentCard(room, myColor);
+      }
     }
   }
 
@@ -2953,6 +2973,7 @@ class XadrezApp {
       this._syncMarkers(hist[hist.length - 1] || null);
       if (wasUndo) {
         this._onlineUndoToastPly = -1;
+        this._onlineUndoSelfCanceled = false;
         this._showCoach({
           tag: 'Desfazer aceito',
           variant: 'success',
@@ -2962,7 +2983,7 @@ class XadrezApp {
       }
     }
 
-    // 4. Undo request prompt (or decline notification for requester)
+    // 4. Undo request prompt (or decline/cancel notifications)
     if (room.undoRequest && room.status === 'playing') {
       if (room.undoRequest.by !== myColor && this._onlineUndoToastPly !== room.undoRequest.atPly) {
         this._onlineUndoToastPly = room.undoRequest.atPly;
@@ -2975,11 +2996,29 @@ class XadrezApp {
         && room.status === 'playing'
         && remotePly === prevAppliedPly
       ) {
+        if (this._onlineUndoSelfCanceled) {
+          this._onlineUndoSelfCanceled = false;
+        } else {
+          const opp = this.online.getOpponentInfo(room, myColor);
+          this._showCoach({
+            tag: 'Desfazer recusado',
+            variant: 'warning',
+            title: `${opp?.name || 'Adversário'} recusou o pedido de desfazer`,
+            lines: [this.chess.turn() === myColor ? 'A partida continua — é a sua vez.' : `A partida continua — vez de ${opp?.name || 'adversário'}.`],
+          });
+        }
+      } else if (
+        prevRoom?.undoRequest
+        && prevRoom.undoRequest.by !== myColor
+        && !room.undoRequest
+        && room.status === 'playing'
+        && remotePly === prevAppliedPly
+        && this._coachUndoKind === 'received'
+      ) {
         const opp = this.online.getOpponentInfo(room, myColor);
         this._showCoach({
-          tag: 'Desfazer recusado',
-          variant: 'warning',
-          title: `${opp?.name || 'Adversário'} recusou o pedido de desfazer`,
+          tag: 'Pedido cancelado',
+          title: `${opp?.name || 'Adversário'} cancelou o pedido de desfazer`,
           lines: [this.chess.turn() === myColor ? 'A partida continua — é a sua vez.' : `A partida continua — vez de ${opp?.name || 'adversário'}.`],
         });
       }
@@ -3018,19 +3057,28 @@ class XadrezApp {
     this._updateHUD();
   }
 
+  _showOnlineUndoSentCard(room = this.online.room, myColor = this.online.myColor) {
+    const opp = this.online.getOpponentInfo(room, myColor);
+    this._showCoach({
+      tag: 'Pedido enviado',
+      title: 'Pedido para desfazer enviado',
+      lines: [`Aguardando ${opp?.name || 'adversário'} aceitar ou recusar…`],
+      actions: [
+        { label: 'Cancelar pedido', onClick: () => this._cancelOnlineUndo() },
+      ],
+      undoKind: 'sent',
+    });
+  }
+
   async _requestOnlineUndo() {
     if (!this.isOnline || !this.online.room) return;
     const ply = this.chess.history().length;
     if (ply <= 0 || this.online.room.status !== 'playing' || this.online.room.undoRequest) return;
-    const opp = this.online.getOpponentInfo();
     this.dom.btnUndo.disabled = true;
     try {
       await this.online.requestUndo({ atPly: ply, expectedRound: this._onlineRound });
-      this._showCoach({
-        tag: 'Pedido enviado',
-        title: 'Pedido para desfazer enviado',
-        lines: [`Aguardando ${opp?.name || 'adversário'} aceitar ou recusar…`],
-      });
+      this._onlineUndoSelfCanceled = false;
+      this._showOnlineUndoSentCard();
       this._updateHUD();
     } catch (err) {
       console.error('Online undo request failed:', err);
@@ -3039,6 +3087,32 @@ class XadrezApp {
         variant: 'warning',
         title: 'Não foi possível pedir para desfazer agora',
         lines: ['Verifique a conexão e tente novamente em alguns instantes.'],
+      });
+      this._updateHUD();
+    }
+  }
+
+  async _cancelOnlineUndo() {
+    if (!this.isOnline || !this.online.room) return;
+    this._coachUndoKind = null;
+    this.dom.coachCard.hidden = true;
+    this._onlineUndoSelfCanceled = true;
+    try {
+      await this.online.cancelUndo({ expectedRound: this._onlineRound });
+      this._showCoach({
+        tag: 'Pedido cancelado',
+        title: 'Pedido de desfazer cancelado',
+        lines: ['A partida continua normalmente.'],
+      });
+      this._updateHUD();
+    } catch (err) {
+      console.error('Online undo cancel failed:', err);
+      this._onlineUndoSelfCanceled = false;
+      this._showCoach({
+        tag: 'Desfazer',
+        variant: 'warning',
+        title: 'Não foi possível cancelar o pedido agora',
+        lines: ['Verifique a conexão e tente novamente.'],
       });
       this._updateHUD();
     }
@@ -3055,11 +3129,13 @@ class XadrezApp {
         { label: 'Aceitar', primary: true, onClick: () => this._respondOnlineUndo(true) },
         { label: 'Recusar', onClick: () => this._respondOnlineUndo(false) },
       ],
+      undoKind: 'received',
     });
   }
 
   async _respondOnlineUndo(accept) {
     if (!this.isOnline || !this.online.room) return;
+    this._coachUndoKind = null;
     this.dom.coachCard.hidden = true;
     try {
       if (!accept) {
