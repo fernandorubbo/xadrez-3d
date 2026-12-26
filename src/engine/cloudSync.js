@@ -112,7 +112,9 @@ export class CloudSync {
       this.ready = true;
 
       authMod.onAuthStateChanged(this.auth, (fbUser) => {
-        const next = fbUser ? { uid: fbUser.uid, email: fbUser.email || '', displayName: fbUser.displayName || '' } : null;
+        const next = (fbUser && !fbUser.isAnonymous)
+          ? { uid: fbUser.uid, email: fbUser.email || '', displayName: fbUser.displayName || '' }
+          : null;
         const changed = (this.user?.uid || null) !== (next?.uid || null);
         this.user = next;
         if (!next) {

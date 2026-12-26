@@ -3,7 +3,7 @@ import { isSyncHostAllowed } from './cloudSync.js';
 import { sanitizePlayerName } from './stats.js';
 
 const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-const ROOM_ID_RE = /^[A-Z2-9]{8}$/;
+const ROOM_ID_RE = /^[ABCDEFGHJKLMNPQRSTUVWXYZ2-9]{8}$/;
 const CLIENT_TOKEN_KEY = 'xadrez3d_online_token_v1';
 
 export function normalizeRoomId(raw) {
@@ -113,26 +113,33 @@ function classifyError(err) {
 }
 
 /**
- * Default Firestore Realtime adapter — lazily imports `firebase/firestore` ONLY when
- * an online room is created or joined, so solo/offline players pay zero bundle cost.
+ * Default Firestore Realtime adapter — lazily imports `firebase/firestore` + `firebase/auth`
+ * ONLY when an online room is created or joined, so solo/offline players pay zero bundle cost.
+ * Guests without Google Sign-In receive a silent Firebase Anonymous Auth UID (zero popups,
+ * works inside WhatsApp's in-app browser) so Firestore Security Rules enforce true participant ACLs.
  */
 class FirestoreRoomAdapter {
   constructor() {
     this._ready = null;
     this._db = null;
     this._fs = null;
+    this._auth = null;
+    this._authMod = null;
   }
 
   async _ensure() {
     if (this._ready) return this._ready;
     this._ready = Promise.all([
       import('firebase/app'),
+      import('firebase/auth'),
       import('firebase/firestore'),
-    ]).then(([appMod, fsMod]) => {
+    ]).then(([appMod, authMod, fsMod]) => {
       const app = appMod.getApps().length ? appMod.getApps()[0] : appMod.initializeApp(FIREBASE_CONFIG);
+      this._auth = authMod.getAuth(app);
+      this._authMod = authMod;
       this._db = fsMod.getFirestore(app);
       this._fs = fsMod;
-      return { db: this._db, fs: this._fs };
+      return { db: this._db, fs: this._fs, auth: this._auth, authMod: this._authMod };
     }).catch((err) => {
       this._ready = null;
       throw err;
@@ -140,8 +147,19 @@ class FirestoreRoomAdapter {
     return this._ready;
   }
 
+  async ensureCallerUid() {
+    const { auth, authMod } = await this._ensure();
+    if (typeof auth.authStateReady === 'function') {
+      await auth.authStateReady();
+    }
+    if (auth.currentUser?.uid) return auth.currentUser.uid;
+    const cred = await authMod.signInAnonymously(auth);
+    return cred.user.uid;
+  }
+
   async createDoc(roomId, data) {
     const { db, fs } = await this._ensure();
+    await this.ensureCallerUid();
     const ref = fs.doc(db, 'rooms', roomId);
     const now = fs.serverTimestamp();
     await fs.setDoc(ref, { ...data, createdAt: now, updatedAt: now });
@@ -149,12 +167,14 @@ class FirestoreRoomAdapter {
 
   async getDocData(roomId) {
     const { db, fs } = await this._ensure();
+    await this.ensureCallerUid();
     const snap = await fs.getDoc(fs.doc(db, 'rooms', roomId));
     return snap.exists() ? snap.data() : null;
   }
 
   async runTx(roomId, updater) {
     const { db, fs } = await this._ensure();
+    await this.ensureCallerUid();
     const ref = fs.doc(db, 'rooms', roomId);
     return fs.runTransaction(db, async (tx) => {
       const snap = await tx.get(ref);
@@ -169,6 +189,7 @@ class FirestoreRoomAdapter {
 
   async subscribe(roomId, onData, onError) {
     const { db, fs } = await this._ensure();
+    await this.ensureCallerUid();
     const ref = fs.doc(db, 'rooms', roomId);
     return fs.onSnapshot(
       ref,
@@ -189,6 +210,7 @@ export class OnlineRoomClient {
     this._adapter = adapter || new FirestoreRoomAdapter();
 
     this.clientToken = getOrCreateClientToken();
+    this.authUid = null;
     this.roomId = null;
     this.myColor = null; // 'w' | 'b'
     this.room = null;
@@ -200,6 +222,16 @@ export class OnlineRoomClient {
     this.leave();
     this._customAdapter = adapter;
     this._adapter = adapter || new FirestoreRoomAdapter();
+  }
+
+  async _resolveCallerUid() {
+    if (typeof this._adapter.ensureCallerUid === 'function') {
+      const uid = await this._adapter.ensureCallerUid();
+      if (uid) this.authUid = uid;
+      return uid;
+    }
+    this.authUid = this.clientToken;
+    return this.clientToken;
   }
 
   isAvailable() {
@@ -216,10 +248,16 @@ export class OnlineRoomClient {
     this.onStatusChange?.({ status, detail, roomId: this.roomId, myColor: this.myColor, room: this.room });
   }
 
+  _seatMatchesMe(seat) {
+    if (!seat) return false;
+    if (this.authUid && seat.uid) return seat.uid === this.authUid;
+    return seat.token === this.clientToken;
+  }
+
   getMySeat(room = this.room) {
     if (!room) return null;
-    if (room.white?.token === this.clientToken) return 'w';
-    if (room.black?.token === this.clientToken) return 'b';
+    if (this._seatMatchesMe(room.white)) return 'w';
+    if (this._seatMatchesMe(room.black)) return 'b';
     return null;
   }
 
@@ -236,6 +274,7 @@ export class OnlineRoomClient {
   async peekRoom(rawRoomId) {
     const roomId = normalizeRoomId(rawRoomId);
     if (!roomId) throw new Error('room-not-found');
+    await this._resolveCallerUid();
     const data = await this._adapter.getDocData(roomId);
     if (!data) throw new Error('room-not-found');
     return { roomId, room: data, myExistingColor: this.getMySeat(data) };
@@ -247,27 +286,29 @@ export class OnlineRoomClient {
     const safeColor = hostColor === 'b' ? 'b' : (hostColor === 'random' ? (Math.random() < 0.5 ? 'w' : 'b') : 'w');
     const safeName = sanitizePlayerName(hostName, 'Jogador');
     const roomId = generateRoomId();
-    const seat = { token: this.clientToken, name: safeName };
-
-    const initialDoc = {
-      schemaVersion: 1,
-      status: 'waiting',
-      themeId: String(themeId || 'faroeste').slice(0, 40),
-      allowHints: Boolean(allowHints),
-      hostColor: safeColor,
-      white: safeColor === 'w' ? seat : null,
-      black: safeColor === 'b' ? seat : null,
-      turn: 'w',
-      ply: 0,
-      pgn: '',
-      lastMove: null,
-      undoRequest: null,
-      result: null,
-      rematch: { w: false, b: false },
-      matchRound: 1,
-    };
 
     try {
+      const uid = await this._resolveCallerUid();
+      const seat = { uid, token: this.clientToken, name: safeName };
+      const initialDoc = {
+        schemaVersion: 1,
+        status: 'waiting',
+        themeId: String(themeId || 'faroeste').slice(0, 40),
+        allowHints: Boolean(allowHints),
+        hostColor: safeColor,
+        white: safeColor === 'w' ? seat : null,
+        black: safeColor === 'b' ? seat : null,
+        turn: 'w',
+        ply: 0,
+        pgn: '',
+        lastMove: null,
+        undoRequest: null,
+        pendingOutcome: null,
+        result: null,
+        rematch: { w: false, b: false },
+        matchRound: 1,
+      };
+
       await this._adapter.createDoc(roomId, initialDoc);
       this.roomId = roomId;
       this.myColor = safeColor;
@@ -297,20 +338,21 @@ export class OnlineRoomClient {
     const safeName = sanitizePlayerName(guestName, 'Jogador');
 
     try {
+      const uid = await this._resolveCallerUid();
       const joined = await this._adapter.runTx(roomId, (cur) => {
-        // Reconnecting to an already-claimed seat on the same device?
-        if (cur.white?.token === this.clientToken) {
+        // Reconnecting to an already-claimed seat on the same authenticated user/device?
+        if (this._seatMatchesMe(cur.white)) {
           const patch = safeName && safeName !== cur.white.name
-            ? { white: { token: this.clientToken, name: safeName } }
+            ? { white: { uid: cur.white.uid || uid, token: cur.white.token || this.clientToken, name: safeName } }
             : null;
           return {
             patch,
             result: { myColor: 'w', room: patch ? { ...cur, ...patch } : cur, reconnected: true },
           };
         }
-        if (cur.black?.token === this.clientToken) {
+        if (this._seatMatchesMe(cur.black)) {
           const patch = safeName && safeName !== cur.black.name
-            ? { black: { token: this.clientToken, name: safeName } }
+            ? { black: { uid: cur.black.uid || uid, token: cur.black.token || this.clientToken, name: safeName } }
             : null;
           return {
             patch,
@@ -319,7 +361,7 @@ export class OnlineRoomClient {
         }
 
         // Claim the open seat
-        const seat = { token: this.clientToken, name: safeName };
+        const seat = { uid, token: this.clientToken, name: safeName };
         if (!cur.white) {
           const nextStatus = cur.black ? (cur.status === 'finished' ? 'finished' : 'playing') : 'waiting';
           const patch = { white: seat, status: nextStatus };
@@ -379,13 +421,14 @@ export class OnlineRoomClient {
     return this._adapter.runTx(this.roomId, (cur) => {
       const mySeat = this.getMySeat(cur);
       if (!mySeat) throw new Error('not-in-room');
-      if (cur.status !== 'playing') throw new Error('stale-turn');
+      if (cur.status !== 'playing' || cur.pendingOutcome) throw new Error('stale-turn');
       if (cur.matchRound !== expectedRound) throw new Error('stale-turn');
       if (cur.ply !== expectedPly || cur.turn !== mySeat) throw new Error('stale-turn');
 
+      const nextPly = expectedPly + 1;
       const patch = {
         pgn: nextPgn,
-        ply: expectedPly + 1,
+        ply: nextPly,
         turn: nextTurn,
         lastMove: {
           from: lastMove.from,
@@ -393,14 +436,44 @@ export class OnlineRoomClient {
           promotion: lastMove.promotion || null,
           san: lastMove.san || '',
           color: mySeat,
-          ply: expectedPly + 1,
+          ply: nextPly,
         },
         undoRequest: null,
+        pendingOutcome: gameResult
+          ? {
+              winner: gameResult.winner,
+              reason: gameResult.reason,
+              proposedBy: mySeat,
+              atPly: nextPly,
+            }
+          : null,
       };
-      if (gameResult) {
-        patch.status = 'finished';
-        patch.result = gameResult;
+      return { patch, result: { ...cur, ...patch } };
+    });
+  }
+
+  async confirmOutcome({ accept, expectedRound }) {
+    if (!this.roomId || !this.myColor) throw new Error('not-in-room');
+    return this._adapter.runTx(this.roomId, (cur) => {
+      const mySeat = this.getMySeat(cur);
+      if (!mySeat || cur.status !== 'playing' || cur.matchRound !== expectedRound || !cur.pendingOutcome) {
+        return { patch: null, result: cur };
       }
+      if (cur.pendingOutcome.proposedBy === mySeat || cur.pendingOutcome.atPly !== cur.ply) {
+        return { patch: null, result: cur };
+      }
+      if (!accept) {
+        return { patch: { pendingOutcome: null }, result: { ...cur, pendingOutcome: null } };
+      }
+      const patch = {
+        status: 'finished',
+        undoRequest: null,
+        pendingOutcome: null,
+        result: {
+          winner: cur.pendingOutcome.winner,
+          reason: cur.pendingOutcome.reason,
+        },
+      };
       return { patch, result: { ...cur, ...patch } };
     });
   }
@@ -410,6 +483,7 @@ export class OnlineRoomClient {
     return this._adapter.runTx(this.roomId, (cur) => {
       const mySeat = this.getMySeat(cur);
       if (!mySeat || cur.status !== 'playing' || cur.matchRound !== expectedRound) return { patch: null, result: cur };
+      if (cur.undoRequest || cur.pendingOutcome) return { patch: null, result: cur };
       if (cur.ply !== atPly || cur.ply <= 0) return { patch: null, result: cur };
       const patch = { undoRequest: { by: mySeat, atPly } };
       return { patch, result: { ...cur, ...patch } };
@@ -448,6 +522,7 @@ export class OnlineRoomClient {
       const patch = {
         status: 'finished',
         undoRequest: null,
+        pendingOutcome: null,
         result: { winner, reason: 'resign', resignedBy: mySeat },
       };
       return { patch, result: { ...cur, ...patch } };
@@ -474,6 +549,7 @@ export class OnlineRoomClient {
           pgn: '',
           lastMove: null,
           undoRequest: null,
+          pendingOutcome: null,
           result: null,
           rematch: { w: false, b: false },
           matchRound: (cur.matchRound || 1) + 1,

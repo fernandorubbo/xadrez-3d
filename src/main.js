@@ -1808,7 +1808,7 @@ class XadrezApp {
     if (this.isOnline) {
       if (this.chess.isGameOver()) {
         const roomSnap = onlineCommittedRoom || this.online.room;
-        if (roomSnap) {
+        if (roomSnap && roomSnap.status === 'finished' && roomSnap.result) {
           this._recordOnlineMatchResult(roomSnap, this.online.myColor);
           this._showOnlineGameOver(roomSnap, this.online.myColor);
         }
@@ -2824,7 +2824,23 @@ class XadrezApp {
       this._onlineUndoToastPly = -1;
     }
 
-    // 5. Finished (e.g. resignation or remote checkmate) or rematch status updated
+    // 4b. Two-party checkmate/draw confirmation (verified automatically by local chess.js!)
+    if (room.pendingOutcome && room.status === 'playing' && room.pendingOutcome.proposedBy !== myColor) {
+      const hist = this.chess.history({ verbose: true });
+      const last = hist[hist.length - 1] || null;
+      const localRes = last ? this._buildOnlineGameResult(last) : null;
+      const matches = Boolean(
+        localRes
+        && localRes.winner === room.pendingOutcome.winner
+        && localRes.reason === room.pendingOutcome.reason
+        && hist.length === room.pendingOutcome.atPly
+      );
+      this.online.confirmOutcome({ accept: matches, expectedRound: this._onlineRound }).catch((err) => {
+        console.error('Online outcome confirmation failed:', err);
+      });
+    }
+
+    // 5. Finished (e.g. resignation or confirmed checkmate/draw) or rematch status updated
     if (room.status === 'finished' && room.result) {
       this._recordOnlineMatchResult(room, myColor);
       if (this.dom.modalGameOver.hidden || prevRoom?.status !== 'finished') {
