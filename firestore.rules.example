@@ -95,7 +95,7 @@ service cloud.firestore {
         && rm.b is bool;
     }
 
-    function isValidRoomData(d) {
+    function isValidInitialRoomData(d) {
       return d.keys().hasOnly([
           'schemaVersion', 'status', 'themeId', 'allowHints',
           'hostColor', 'white', 'black', 'turn', 'ply', 'pgn',
@@ -109,22 +109,27 @@ service cloud.firestore {
           'matchRound', 'createdAt', 'updatedAt'
         ])
         && d.schemaVersion == 1
-        && d.status in ['waiting', 'playing', 'finished']
+        && d.status == 'waiting'
         && d.themeId is string && d.themeId.size() >= 1 && d.themeId.size() <= 40
         && d.allowHints is bool
         && d.hostColor in ['w', 'b']
         && isValidSeat(d.white)
         && isValidSeat(d.black)
-        && (d.white == null || d.black == null || d.white.uid != d.black.uid)
-        && d.turn in ['w', 'b']
-        && d.ply is int && d.ply >= 0 && d.ply <= 600
-        && d.pgn is string && d.pgn.toUtf8().size() <= 16384
-        && isValidLastMove(d.lastMove)
-        && isValidUndoRequest(d.undoRequest)
-        && isValidPendingOutcome(d.pendingOutcome)
-        && isValidResult(d.result)
+        && (d.hostColor == 'w'
+          ? (d.white != null && d.white.uid == request.auth.uid && d.black == null)
+          : (d.black != null && d.black.uid == request.auth.uid && d.white == null))
+        && d.turn == 'w'
+        && d.ply == 0
+        && d.pgn == ''
+        && d.lastMove == null
+        && d.undoRequest == null
+        && d.pendingOutcome == null
+        && d.result == null
         && isValidRematch(d.rematch)
-        && d.matchRound is int && d.matchRound >= 1 && d.matchRound <= 200
+        && d.rematch.w == false
+        && d.rematch.b == false
+        && d.matchRound == 1
+        && d.createdAt == request.time
         && d.updatedAt == request.time;
     }
 
@@ -134,102 +139,71 @@ service cloud.firestore {
         : ((d.black != null && d.black.uid == request.auth.uid) ? 'b' : '');
     }
 
-    function immutableRoomMatch(prev, next) {
-      return next.createdAt == prev.createdAt
-        && next.hostColor == prev.hostColor
-        && next.allowHints == prev.allowHints
-        && next.themeId == prev.themeId;
-    }
-
-    function seatsUnchanged(prev, next) {
-      return next.white == prev.white && next.black == prev.black;
-    }
-
-    function boardUnchanged(prev, next) {
-      return next.turn == prev.turn
-        && next.ply == prev.ply
-        && next.pgn == prev.pgn
-        && next.lastMove == prev.lastMove
-        && next.undoRequest == prev.undoRequest
-        && next.pendingOutcome == prev.pendingOutcome
-        && next.result == prev.result
-        && next.rematch == prev.rematch
-        && next.matchRound == prev.matchRound;
-    }
-
-    function isJoinOpenSeat(prev, next) {
-      return prev.status == 'waiting'
-        && next.status == 'playing'
-        && boardUnchanged(prev, next)
-        && (
-          (prev.white == null && prev.black != null
-            && next.black == prev.black
-            && next.white != null && next.white.uid == request.auth.uid
-            && next.white.uid != prev.black.uid)
-          || (prev.black == null && prev.white != null
-            && next.white == prev.white
-            && next.black != null && next.black.uid == request.auth.uid
-            && next.black.uid != prev.white.uid)
-        );
-    }
-
-    function isSelfRename(prev, next) {
-      let seat = callerSeat(prev);
-      return seat != ''
-        && next.status == prev.status
-        && boardUnchanged(prev, next)
-        && (
-          (seat == 'w' && next.black == prev.black
-            && next.white != null && next.white.uid == prev.white.uid && next.white.token == prev.white.token)
-          || (seat == 'b' && next.white == prev.white
-            && next.black != null && next.black.uid == prev.black.uid && next.black.token == prev.black.token)
-        );
-    }
-
-    function isTurnMove(prev, next) {
-      let seat = callerSeat(prev);
+    function isTurnMove(prev, next, diff, seat) {
       return prev.status == 'playing'
-        && next.status == 'playing'
         && prev.pendingOutcome == null
-        && prev.white != null && prev.black != null
         && seat == prev.turn
-        && seatsUnchanged(prev, next)
-        && next.matchRound == prev.matchRound
-        && next.rematch == prev.rematch
-        && next.ply == prev.ply + 1
-        && next.pgn.size() > prev.pgn.size()
-        && next.turn != prev.turn
+        && prev.white != null && prev.black != null
+        && diff.hasOnly(['pgn', 'ply', 'turn', 'lastMove', 'undoRequest', 'pendingOutcome', 'updatedAt'])
+        && next.ply is int && next.ply == prev.ply + 1 && next.ply <= 600
+        && next.turn in ['w', 'b'] && next.turn != prev.turn
+        && next.pgn is string && next.pgn.size() > prev.pgn.size() && next.pgn.toUtf8().size() <= 16384
         && next.undoRequest == null
-        && next.result == null
-        && next.lastMove != null
-        && next.lastMove.ply == next.ply
-        && next.lastMove.color == prev.turn
-        && (
-          next.pendingOutcome == null
+        && isValidLastMove(next.lastMove) && next.lastMove != null
+        && next.lastMove.ply == next.ply && next.lastMove.color == prev.turn
+        && isValidPendingOutcome(next.pendingOutcome)
+        && (next.pendingOutcome == null
           || (next.pendingOutcome.proposedBy == seat
             && next.pendingOutcome.atPly == next.ply
-            && (next.pendingOutcome.winner == prev.turn || next.pendingOutcome.winner == 'draw'))
+            && (next.pendingOutcome.winner == prev.turn || next.pendingOutcome.winner == 'draw')));
+    }
+
+    function isRequestUndo(prev, next, diff, seat) {
+      return prev.status == 'playing'
+        && prev.pendingOutcome == null
+        && prev.undoRequest == null
+        && seat != ''
+        && prev.ply >= 1
+        && diff.hasOnly(['undoRequest', 'updatedAt'])
+        && isValidUndoRequest(next.undoRequest)
+        && next.undoRequest != null
+        && next.undoRequest.by == seat
+        && next.undoRequest.atPly == prev.ply;
+    }
+
+    function isRespondUndo(prev, next, diff, seat) {
+      return prev.status == 'playing'
+        && prev.pendingOutcome == null
+        && prev.undoRequest != null
+        && seat != ''
+        && prev.undoRequest.by != seat
+        && next.undoRequest == null
+        && (
+          diff.hasOnly(['undoRequest', 'updatedAt'])
+          || (diff.hasOnly(['pgn', 'turn', 'ply', 'lastMove', 'undoRequest', 'updatedAt'])
+            && prev.ply == prev.undoRequest.atPly
+            && next.ply is int && next.ply == prev.ply - 1
+            && next.turn in ['w', 'b'] && next.turn != prev.turn
+            && next.pgn is string && next.pgn.toUtf8().size() <= 16384
+            && isValidLastMove(next.lastMove)
+            && (next.ply == 0
+              ? (next.pgn == '' && next.turn == 'w' && next.lastMove == null)
+              : (next.lastMove != null && next.lastMove.ply == next.ply && next.lastMove.color != next.turn)))
         );
     }
 
-    function isConfirmOutcome(prev, next) {
-      let seat = callerSeat(prev);
+    function isConfirmOutcome(prev, next, diff, seat) {
       return prev.status == 'playing'
-        && seat != ''
         && prev.pendingOutcome != null
+        && seat != ''
         && prev.pendingOutcome.proposedBy != seat
         && prev.pendingOutcome.atPly == prev.ply
-        && seatsUnchanged(prev, next)
-        && next.turn == prev.turn
-        && next.ply == prev.ply
-        && next.pgn == prev.pgn
-        && next.lastMove == prev.lastMove
+        && diff.hasOnly(['status', 'result', 'undoRequest', 'pendingOutcome', 'updatedAt'])
         && next.undoRequest == null
         && next.pendingOutcome == null
-        && next.rematch == prev.rematch
-        && next.matchRound == prev.matchRound
         && (
           (next.status == 'finished'
+            && isValidResult(next.result)
             && next.result != null
             && next.result.winner == prev.pendingOutcome.winner
             && next.result.reason == prev.pendingOutcome.reason
@@ -238,96 +212,71 @@ service cloud.firestore {
         );
     }
 
-    function isRequestUndo(prev, next) {
-      let seat = callerSeat(prev);
-      return prev.status == 'playing'
-        && next.status == 'playing'
-        && prev.pendingOutcome == null
-        && next.pendingOutcome == null
-        && seat != ''
-        && prev.ply >= 1
-        && prev.undoRequest == null
-        && seatsUnchanged(prev, next)
-        && next.turn == prev.turn
-        && next.ply == prev.ply
-        && next.pgn == prev.pgn
-        && next.lastMove == prev.lastMove
-        && next.result == prev.result
-        && next.rematch == prev.rematch
-        && next.matchRound == prev.matchRound
-        && next.undoRequest != null
-        && next.undoRequest.by == seat
-        && next.undoRequest.atPly == prev.ply;
-    }
-
-    function isRespondUndo(prev, next) {
-      let seat = callerSeat(prev);
-      return prev.status == 'playing'
-        && next.status == 'playing'
-        && prev.pendingOutcome == null
-        && next.pendingOutcome == null
-        && seat != ''
-        && prev.undoRequest != null
-        && prev.undoRequest.by != seat
-        && seatsUnchanged(prev, next)
-        && next.undoRequest == null
-        && next.result == prev.result
-        && next.rematch == prev.rematch
-        && next.matchRound == prev.matchRound
-        && (
-          (next.ply == prev.ply && next.turn == prev.turn && next.pgn == prev.pgn && next.lastMove == prev.lastMove)
-          || (prev.ply == prev.undoRequest.atPly
-            && next.ply == prev.ply - 1
-            && next.turn != prev.turn
-            && (next.ply == 0
-              ? (next.pgn == '' && next.turn == 'w' && next.lastMove == null)
-              : (next.lastMove != null && next.lastMove.ply == next.ply && next.lastMove.color != next.turn)))
-        );
-    }
-
-    function isSelfResign(prev, next) {
-      let seat = callerSeat(prev);
-      let opp = seat == 'w' ? 'b' : 'w';
+    function isSelfResign(prev, next, diff, seat) {
       return prev.status == 'playing'
         && next.status == 'finished'
         && seat != ''
-        && seatsUnchanged(prev, next)
-        && next.turn == prev.turn
-        && next.ply == prev.ply
-        && next.pgn == prev.pgn
-        && next.lastMove == prev.lastMove
+        && diff.hasOnly(['status', 'result', 'undoRequest', 'pendingOutcome', 'updatedAt'])
         && next.undoRequest == null
         && next.pendingOutcome == null
-        && next.rematch == prev.rematch
-        && next.matchRound == prev.matchRound
+        && isValidResult(next.result)
         && next.result != null
         && next.result.reason == 'resign'
         && next.result.get('resignedBy', null) == seat
-        && next.result.winner == opp;
+        && next.result.winner == (seat == 'w' ? 'b' : 'w');
     }
 
-    function isRematchAction(prev, next) {
-      let seat = callerSeat(prev);
+    function isJoinOpenSeat(prev, next, diff) {
+      return prev.status == 'waiting'
+        && next.status == 'playing'
+        && (
+          (diff.hasOnly(['white', 'status', 'updatedAt'])
+            && prev.white == null && prev.black != null
+            && isValidSeat(next.white) && next.white != null
+            && next.white.uid == request.auth.uid
+            && next.white.uid != prev.black.uid)
+          || (diff.hasOnly(['black', 'status', 'updatedAt'])
+            && prev.black == null && prev.white != null
+            && isValidSeat(next.black) && next.black != null
+            && next.black.uid == request.auth.uid
+            && next.black.uid != prev.white.uid)
+        );
+    }
+
+    function isSelfRename(prev, next, diff, seat) {
+      return seat != ''
+        && (
+          (seat == 'w'
+            && diff.hasOnly(['white', 'updatedAt'])
+            && isValidSeat(next.white) && next.white != null
+            && next.white.uid == prev.white.uid
+            && next.white.token == prev.white.token)
+          || (seat == 'b'
+            && diff.hasOnly(['black', 'updatedAt'])
+            && isValidSeat(next.black) && next.black != null
+            && next.black.uid == prev.black.uid
+            && next.black.token == prev.black.token)
+        );
+    }
+
+    function isRematchAction(prev, next, diff, seat) {
       return prev.status == 'finished'
         && seat != ''
         && (
-          (next.status == 'finished'
-            && seatsUnchanged(prev, next)
-            && next.turn == prev.turn
-            && next.ply == prev.ply
-            && next.pgn == prev.pgn
-            && next.lastMove == prev.lastMove
-            && next.undoRequest == null
-            && next.pendingOutcome == null
-            && next.result == prev.result
-            && next.matchRound == prev.matchRound
+          (diff.hasOnly(['rematch', 'updatedAt'])
+            && isValidRematch(next.rematch)
             && (seat == 'w'
               ? (next.rematch.w == true && next.rematch.b == prev.rematch.b)
               : (next.rematch.b == true && next.rematch.w == prev.rematch.w)))
-          || (prev.white != null && prev.black != null
+          || (diff.hasOnly([
+                'status', 'white', 'black', 'turn', 'ply', 'pgn',
+                'lastMove', 'undoRequest', 'pendingOutcome', 'result',
+                'rematch', 'matchRound', 'updatedAt'
+              ])
+            && prev.white != null && prev.black != null
             && (seat == 'w' ? prev.rematch.b == true : prev.rematch.w == true)
             && next.status == 'playing'
-            && next.matchRound == prev.matchRound + 1
+            && next.matchRound is int && next.matchRound == prev.matchRound + 1 && next.matchRound <= 200
             && next.white == prev.black
             && next.black == prev.white
             && next.turn == 'w'
@@ -337,9 +286,23 @@ service cloud.firestore {
             && next.undoRequest == null
             && next.pendingOutcome == null
             && next.result == null
+            && isValidRematch(next.rematch)
             && next.rematch.w == false
             && next.rematch.b == false)
         );
+    }
+
+    function isValidRoomUpdate(prev, next) {
+      let diff = next.diff(prev).affectedKeys();
+      let seat = callerSeat(prev);
+      return isTurnMove(prev, next, diff, seat)
+        || isRequestUndo(prev, next, diff, seat)
+        || isRespondUndo(prev, next, diff, seat)
+        || isConfirmOutcome(prev, next, diff, seat)
+        || isSelfResign(prev, next, diff, seat)
+        || isJoinOpenSeat(prev, next, diff)
+        || isSelfRename(prev, next, diff, seat)
+        || isRematchAction(prev, next, diff, seat);
     }
 
     // Personal cloud sync: strictly locked to each authorized family member's Google UID.
@@ -350,44 +313,20 @@ service cloud.firestore {
     }
 
     // Multiplayer rooms:
-    // - Only verified family Google accounts can CREATE rooms (zero external spam).
+    // - Only verified family Google accounts can CREATE, LIST, or manually DELETE rooms.
     // - Guests with the 8-char WhatsApp invite link get a silent anonymous UID (no login UI)
     //   and are bound to strict participant-level ACLs, turn-gating, and two-party outcome confirmation.
+    // - Rooms expire 7 days after updatedAt; expired rooms reject updates and can be cleaned up on open.
     match /rooms/{roomId} {
       allow get: if request.auth != null && isValidRoomId(roomId);
       allow create: if isAllowedEmail()
         && isValidRoomId(roomId)
-        && isValidRoomData(request.resource.data)
-        && request.resource.data.createdAt == request.time
-        && request.resource.data.status == 'waiting'
-        && request.resource.data.turn == 'w'
-        && request.resource.data.ply == 0
-        && request.resource.data.pgn == ''
-        && request.resource.data.lastMove == null
-        && request.resource.data.undoRequest == null
-        && request.resource.data.pendingOutcome == null
-        && request.resource.data.result == null
-        && request.resource.data.rematch.w == false
-        && request.resource.data.rematch.b == false
-        && request.resource.data.matchRound == 1
-        && (request.resource.data.hostColor == 'w'
-          ? (request.resource.data.white != null && request.resource.data.white.uid == request.auth.uid && request.resource.data.black == null)
-          : (request.resource.data.black != null && request.resource.data.black.uid == request.auth.uid && request.resource.data.white == null));
+        && isValidInitialRoomData(request.resource.data);
       allow update: if request.auth != null
         && isValidRoomId(roomId)
         && resource.data.updatedAt + duration.value(7, 'd') > request.time
-        && isValidRoomData(request.resource.data)
-        && immutableRoomMatch(resource.data, request.resource.data)
-        && (
-          isJoinOpenSeat(resource.data, request.resource.data)
-          || isSelfRename(resource.data, request.resource.data)
-          || isTurnMove(resource.data, request.resource.data)
-          || isConfirmOutcome(resource.data, request.resource.data)
-          || isRequestUndo(resource.data, request.resource.data)
-          || isRespondUndo(resource.data, request.resource.data)
-          || isSelfResign(resource.data, request.resource.data)
-          || isRematchAction(resource.data, request.resource.data)
-        );
+        && request.resource.data.updatedAt == request.time
+        && isValidRoomUpdate(resource.data, request.resource.data);
       allow delete: if request.auth != null
         && isValidRoomId(roomId)
         && (
