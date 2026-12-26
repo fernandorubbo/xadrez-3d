@@ -13,9 +13,12 @@ import {
 import { disposeTextureCache } from './textures.js';
 import { EffectsManager, easeInOutCubic, easeOutCubic, resetPiecePose, runTween, shortestAngleDelta } from './animations.js';
 import {
-  createSpectralColt,
+  createArtillerySpirit,
+  createBanditSpirit,
+  createBountyHunterSpirit,
+  createCowgirlSpirit,
+  createGunslingerSpirit,
   createSpectralMustang,
-  createWinchesterRifle,
   spawnCannonballArc,
   spawnColtBullet,
   spawnDynamiteArc,
@@ -994,7 +997,9 @@ export class ChessScene {
     const engagePos = victim ? victimPos.clone().addScaledVector(unitDir, -stopDist) : toPos;
     const attH = PIECE_HEIGHTS[move.piece] || 1.2;
     const vicH = victim ? (PIECE_HEIGHTS[victim.userData.type] || 1.2) : attH;
-    const camAttH = pieceSpec.attackStyle === 'western_mustang' ? Math.max(attH, 2.08) : attH;
+    const camAttH = isWesternAttack
+      ? (pieceSpec.attackStyle === 'western_dynamite' ? Math.max(attH, 1.98) : Math.max(attH, 2.38))
+      : attH;
 
     // Should we launch the dynamic orbiting cinematic camera? (Skipped for ultra-light Classic theme)
     const shouldSwoop = !this.theme.isClassic && cfg.dynamicCamera && (
@@ -1133,13 +1138,15 @@ export class ChessScene {
       const am = cfg.attackMult;
       const attBody = attacker.userData.rig.body;
       const vicBody = victim.userData.rig.body;
-      const fxMain = attFac.vfxColor;
-      const fxSec = attFac.vfxSecondary;
+      const spiritMain = move.color === 'w' ? 0xffb840 : 0xff6b22;
+      const spiritSec = move.color === 'w' ? 0xfff4c2 : 0xffd27a;
+      const fxMain = spiritMain;
+      const fxSec = spiritSec;
+      const lowQ = this.resolvedQuality === 'low';
       const vicFac = this.theme.factions[victim.userData.color];
       const matrixRow = this.theme.destructionMatrix[pieceSpec.damageType] || this.theme.destructionMatrix.crush || {};
       const recipe = matrixRow[victim.userData.type] || 'radial_blast';
       const victimChest = new THREE.Vector3(victimPos.x, vicH * 0.56, victimPos.z);
-      const rightAxis = new THREE.Vector3(-unitDir.z, 0, unitDir.x).normalize();
       const tempProps = [];
       const addTempProp = (prop) => {
         tempProps.push(prop);
@@ -1149,85 +1156,94 @@ export class ChessScene {
 
       try {
         if (style === 'western_colt') {
-          // 1. KING — "Duelo ao Meio-Dia": Spectral Golden Colt materializes, cocks hammer, fires supersonic bullet + twin smoke helices!
-          const colt = addTempProp(createSpectralColt(fxMain, fxSec));
-          const coltBase = engagePos.clone().addScaledVector(rightAxis, 0.34).addScaledVector(unitDir, 0.12);
-          coltBase.y = attH * 0.54;
-          colt.group.position.copy(coltBase);
-          colt.group.rotation.y = moveYaw;
+          // 1. KING — "Alma do Pistoleiro" (Clint Eastwood poncho spirit quick-drawing Spectral Colt!)
+          const spirit = addTempProp(createGunslingerSpirit(spiritMain, spiritSec, { lowQuality: lowQ }));
+          spirit.group.position.copy(engagePos);
+          spirit.group.rotation.y = moveYaw;
 
-          this.sound?.playCharge('western_colt', move.color, 0.38 * am);
-          await runTween(0.32 * am, (t) => {
+          this.sound?.playCharge('western_colt', move.color, 0.44 * am);
+          this.effects.spawnChargeAura(engagePos, spiritMain, spiritSec, { duration: 0.46 * am, height: 1.45, arcane: true, showOrb: false });
+          await runTween(0.42 * am, (t) => {
             const e = easeOutCubic(t);
-            colt.setOpacity(e);
-            colt.group.position.set(coltBase.x, coltBase.y - 0.16 * (1 - e), coltBase.z);
-            colt.group.rotation.x = -0.25 * (1 - e);
-            colt.hammer.rotation.x = -0.35 - 0.5 * e;
-            attBody.rotation.x = -0.06 * e;
+            spirit.setPose({ rise: e, aim: easeInOutCubic(Math.min(1, t * 1.15)), recoil: 0, time: t * 2.2, opacity: Math.min(1, t * 2.6) });
+            attBody.rotation.x = -0.05 * e;
           });
 
-          // Quick-draw fire!
+          // Quick-draw Colt fire right from the gunslinger's outstretched muzzle!
           this.sound?.playAttack(move.piece, 'western_colt', move.color);
-          colt.group.updateWorldMatrix(true, false);
-          const muzzlePos = colt.muzzleLocal.clone().applyMatrix4(colt.group.matrixWorld);
+          const muzzlePos = spirit.getMuzzleWorld();
           spawnColtBullet(this.effects, muzzlePos, victimChest, fxMain, fxSec, { duration: 0.54 * am });
           this.effects.spawnImpactFlash(victimPos, fxMain, fxSec, { y: vicH * 0.56, radius: 0.72, duration: 0.38 * am });
           this.effects.spawnShockwave(victimPos, fxMain, { maxRadius: 1.85, duration: 0.48 * am, y: 0.08 });
           this.effects.spawnDustPuff(victimPos, 0xd9a466, { count: 14, scale: 0.22, duration: 0.72 });
           this._shake = Math.max(this._shake, 0.16);
 
-          // Recoil kick + victim reels back before shattering
-          await runTween(0.34 * am, (t) => {
+          // Crisp arm recoil + victim reels back while gunslinger spirit fades into golden dust
+          await runTween(0.42 * am, (t) => {
             const e = easeOutCubic(t);
-            const kick = Math.sin(Math.min(1, t * 2.2) * Math.PI);
-            colt.group.rotation.x = -0.42 * kick;
-            colt.setOpacity(1 - Math.max(0, (t - 0.45) / 0.55));
-            attBody.rotation.x = -0.06 * (1 - e);
+            const kick = Math.sin(Math.min(1, t * 2.4) * Math.PI);
+            spirit.setPose({
+              rise: 1 + t * 0.12,
+              aim: 1,
+              recoil: kick,
+              time: 2.2 + t * 2.4,
+              opacity: 1 - Math.max(0, (t - 0.48) / 0.52),
+            });
+            attBody.rotation.x = -0.05 * (1 - e);
             victim.position.copy(victimPos).addScaledVector(unitDir, e * 0.28);
             vicBody.rotation.x = -0.34 * e;
           });
         } else if (style === 'western_lasso') {
-          // 2. QUEEN — "Laço Dourado & Rajada (Fan-Fire)": Golden energy lasso lifts & spins victim + 3 rapid fan-fire shots!
-          this.sound?.playCharge('western_lasso', move.color, 0.42 * am);
-          spawnGoldenLasso(this.effects, engagePos, victimPos, vicH, fxMain, fxSec, { duration: 1.05 * am });
+          // 2. QUEEN — "Alma da Dama da Fronteira" (Cowgirl spirit whirling Golden Lasso + 3 rapid Fan-Fire shots!)
+          const spirit = addTempProp(createCowgirlSpirit(spiritMain, spiritSec, { lowQuality: lowQ }));
+          spirit.group.position.copy(engagePos);
+          spirit.group.rotation.y = moveYaw;
 
-          // Queen spins gracefully while lasso wraps and lifts victim into the air
-          const startAttYaw = attacker.rotation.y;
-          await runTween(0.38 * am, (t) => {
+          this.sound?.playCharge('western_lasso', move.color, 0.46 * am);
+          this.effects.spawnChargeAura(engagePos, spiritMain, spiritSec, { duration: 0.48 * am, height: 1.4, arcane: true, showOrb: false });
+          spawnGoldenLasso(this.effects, engagePos, victimPos, vicH, fxMain, fxSec, { duration: 1.18 * am });
+
+          // Cowgirl spirit emerges whirling overhead lasso while target lifts and spins in mid-air!
+          let elapsed = 0;
+          await runTween(0.44 * am, (t) => {
             const e = easeOutCubic(t);
-            attacker.rotation.y = startAttYaw + Math.PI * 2 * e;
+            elapsed = t * 2.4;
+            spirit.setPose({ rise: e, whirl: 1, aim: Math.max(0, (t - 0.55) / 0.45), recoil: 0, time: elapsed, opacity: Math.min(1, t * 2.6) });
             victim.position.set(victimPos.x, e * 0.48, victimPos.z);
             victim.rotation.y += 0.18;
             vicBody.rotation.z = Math.sin(t * 22) * 0.12;
           });
-          attacker.rotation.y = moveYaw;
 
-          // 3 rapid fan-fire shots hitting 3 different heights!
+          // 3 rapid fan-fire shots straight from the cowgirl spirit's right-hand pistol!
           const heights = [0.35, 0.65, 0.92];
           for (let i = 0; i < 3; i++) {
-            const startPt = engagePos.clone().addScaledVector(unitDir, 0.25).addScaledVector(rightAxis, (i - 1) * 0.18);
-            startPt.y = attH * 0.64;
+            spirit.setPose({ rise: 1, whirl: 0.85, aim: 1, recoil: 0, time: elapsed + i * 0.6, opacity: 1 });
+            const startPt = spirit.getMuzzleWorld();
             const hitPt = new THREE.Vector3(victimPos.x + (i - 1) * 0.12, vicH * heights[i] + 0.35, victimPos.z);
             this.sound?.playAttack(move.piece, 'western_lasso', move.color);
-            spawnFanFireShot(this.effects, startPt, hitPt, fxMain, fxSec, { duration: 0.32 * am });
+            spawnFanFireShot(this.effects, startPt, hitPt, fxMain, fxSec, { duration: 0.34 * am });
             this._shake = Math.max(this._shake, 0.08 + i * 0.03);
-            await runTween(0.14 * am, (t) => {
-              const j = Math.sin(t * Math.PI) * 0.09;
+            await runTween(0.15 * am, (t) => {
+              const kick = Math.sin(t * Math.PI);
+              const j = kick * 0.09;
+              spirit.setPose({ rise: 1, whirl: 0.85, aim: 1, recoil: kick, time: elapsed + i * 0.6 + t * 0.7, opacity: 1 });
               victim.position.set(victimPos.x + (i % 2 ? j : -j), 0.48 + j * 0.5, victimPos.z);
               victim.rotation.y += 0.26;
-              attBody.rotation.x = -0.1 * Math.sin(t * Math.PI);
             });
           }
           this.effects.spawnImpactFlash(victimPos, fxMain, fxSec, { y: vicH * 0.65 + 0.35, radius: 0.65, duration: 0.34 * am });
+          await runTween(0.22 * am, (t) => {
+            spirit.setPose({ rise: 1 + t * 0.15, whirl: 0.4 * (1 - t), aim: 1, recoil: 0, time: elapsed + 2.2 + t, opacity: 1 - t });
+          });
         } else if (style === 'western_mustang') {
-          // 3. KNIGHT — "Espírito do Mustangue": Knight leaps high and awakens a blazing 3D Spectral Mustang that rears & stomps!
-          const mustang = addTempProp(createSpectralMustang(0xffa732, 0xfff3b8, { lowQuality: this.resolvedQuality === 'low' }));
+          // 3. KNIGHT — "Alma do Mustangue": Knight leaps high and awakens a blazing 3D Spectral Mustang that rears & stomps!
+          const mustang = addTempProp(createSpectralMustang(spiritMain, spiritSec, { lowQuality: lowQ }));
           const apexPos = engagePos.clone().lerp(victimPos, 0.45);
           mustang.group.position.copy(engagePos);
           mustang.group.rotation.y = moveYaw;
 
           this.sound?.playCharge('western_mustang', move.color, 0.55 * am);
-          this.effects.spawnChargeAura(engagePos, 0xffa732, 0xfff3b8, { duration: 0.52 * am, height: 1.35, arcane: true, showOrb: false });
+          this.effects.spawnChargeAura(engagePos, spiritMain, spiritSec, { duration: 0.52 * am, height: 1.35, arcane: true, showOrb: false });
 
           // Phase A: Knight & Spectral Mustang leap up and rear majestically over the target!
           let emberBucket = -1;
@@ -1242,7 +1258,7 @@ export class ChessScene {
             const b = Math.floor(t * 6);
             if (b !== emberBucket) {
               emberBucket = b;
-              this.effects.spawnMagicWisp(mustang.group.position, 0xffaa33, { y: 1.15 + lift * 0.4, size: 0.1, duration: 0.45 });
+              this.effects.spawnMagicWisp(mustang.group.position, spiritMain, { y: 1.15 + lift * 0.4, size: 0.1, duration: 0.45 });
             }
           });
 
@@ -1259,10 +1275,10 @@ export class ChessScene {
           // Seismic hoof impact!
           this.sound?.playAttack(move.piece, 'western_mustang', move.color);
           this._shake = Math.max(this._shake, 0.22);
-          this.effects.spawnShockwave(victimPos, 0xffaa33, { maxRadius: 2.35, duration: 0.68 * am, y: 0.08 });
-          this.effects.spawnShockwave(victimPos, 0xfff3b8, { maxRadius: 1.55, duration: 0.5 * am, y: 0.14 });
+          this.effects.spawnShockwave(victimPos, spiritMain, { maxRadius: 2.35, duration: 0.68 * am, y: 0.08 });
+          this.effects.spawnShockwave(victimPos, spiritSec, { maxRadius: 1.55, duration: 0.5 * am, y: 0.14 });
           this.effects.spawnDustPuff(victimPos, 0xd9a05b, { count: 16, scale: 0.25, duration: 0.8 });
-          this.effects.spawnImpactFlash(victimPos, 0xffaa33, 0xfff3b8, { y: 0.52, radius: 0.78, duration: 0.4 * am });
+          this.effects.spawnImpactFlash(victimPos, spiritMain, spiritSec, { y: 0.52, radius: 0.78, duration: 0.4 * am });
 
           // Victim flattens/reels while Mustang dissolves into sunset embers
           await runTween(0.28 * am, (t) => {
@@ -1273,107 +1289,133 @@ export class ChessScene {
             vicBody.rotation.x = -0.45 * e;
           });
         } else if (style === 'western_cannon') {
-          // 4. ROOK — "Bala de Canhão do Forte": Rook rumbles, fires blazing red-hot iron cannonball in an arc -> fiery explosion!
-          this.sound?.playCharge('western_cannon', move.color, 0.32 * am);
-          await runTween(0.28 * am, (t) => {
-            const rum = Math.sin(t * 48) * 0.045;
+          // 4. ROOK — "Alma do Artilheiro do Forte": Giant Spectral Wheeled Cannon + Cavalry Gunner rise above the Rook!
+          const artillery = addTempProp(createArtillerySpirit(spiritMain, spiritSec, { lowQuality: lowQ }));
+          artillery.group.position.copy(engagePos);
+          artillery.group.rotation.y = moveYaw;
+
+          this.sound?.playCharge('western_cannon', move.color, 0.42 * am);
+          this.effects.spawnChargeAura(engagePos, spiritMain, spiritSec, { duration: 0.44 * am, height: 1.5, arcane: true, showOrb: false });
+          await runTween(0.38 * am, (t) => {
+            const e = easeOutCubic(t);
+            const rum = Math.sin(t * 44) * 0.035;
             attacker.position.set(engagePos.x + rum, 0, engagePos.z + rum);
-            attBody.rotation.x = -0.08 * t;
+            artillery.setPose({ rise: e, recoil: 0, pull: Math.max(0, (t - 0.65) / 0.35), time: t * 2.2, opacity: Math.min(1, t * 2.5) });
           });
           attacker.position.copy(engagePos);
 
-          // Fire cannonball from Rook battlements!
-          const muzzlePos = engagePos.clone().addScaledVector(unitDir, 0.22);
-          muzzlePos.y = attH * 0.88;
+          // Fire blazing iron cannonball right from the spectral cannon's 3D muzzle!
+          const muzzlePos = artillery.getMuzzleWorld();
           this.sound?.playAttack(move.piece, 'western_cannon', move.color);
-          const flightDur = 0.36 * am;
+          const flightDur = 0.38 * am;
           spawnCannonballArc(this.effects, muzzlePos, victimChest, 0xff7b24, 0xffe49e, { duration: flightDur });
-          this.effects.spawnDustPuff(engagePos, 0x3a322c, { count: 7, scale: 0.17, duration: 0.55 });
-          this._shake = Math.max(this._shake, 0.09);
+          this.effects.spawnDustPuff(muzzlePos, 0x3a322c, { count: 8, scale: 0.18, duration: 0.58 });
+          this._shake = Math.max(this._shake, 0.12);
 
-          // Rook recoils back then settles while cannonball flies
+          // Heavy cannon + wheeled carriage recoil while cannonball arcs toward target!
           await runTween(flightDur, (t) => {
-            const kick = Math.sin(Math.min(1, t * 2.4) * Math.PI);
-            attacker.position.copy(engagePos).addScaledVector(unitDir, -0.18 * kick);
-            attBody.rotation.x = -0.18 * kick;
+            const kick = Math.sin(Math.min(1, t * 2.2) * Math.PI);
+            attacker.position.copy(engagePos).addScaledVector(unitDir, -0.14 * kick);
+            attBody.rotation.x = -0.14 * kick;
+            artillery.setPose({ rise: 1, recoil: kick, pull: 1 - t * 0.5, time: 2.2 + t * 2.2, opacity: 1 });
           });
           attacker.position.copy(engagePos);
           attBody.rotation.x = 0;
 
-          // Fiery explosion at victim!
+          // Fiery explosion at victim while artillery spirit dissolves in sunset sparks!
           this._shake = Math.max(this._shake, 0.22);
           spawnWesternExplosion(this.effects, victimPos, 0xff7820, 0xfff0b2, { radius: 1.15, duration: 0.78 * am, heavy: true });
-          await runTween(0.2 * am, (t) => {
+          await runTween(0.28 * am, (t) => {
             const e = easeOutCubic(t);
+            artillery.setPose({ rise: 1 + t * 0.1, recoil: 0.15 * (1 - e), pull: 0.5, time: 4.4 + t * 1.5, opacity: 1 - e });
             victim.position.copy(victimPos).addScaledVector(unitDir, e * 0.28);
             vicBody.rotation.x = -0.4 * e;
           });
         } else if (style === 'western_winchester') {
-          // 5. BISHOP — "Tiro Certeiro de Rifle Winchester": Ornate rifle materializes, scope glints, sniper beam + 4 sonic rings!
-          const rifle = addTempProp(createWinchesterRifle(fxMain, fxSec));
-          const rifleBase = engagePos.clone().addScaledVector(rightAxis, 0.3).addScaledVector(unitDir, 0.05);
-          rifleBase.y = attH * 0.56;
-          rifle.group.position.copy(rifleBase);
-          rifle.group.rotation.y = moveYaw;
+          // 5. BISHOP — "Alma do Caçador de Recompensas": Tall duster-coat sniper spirit shoulders Winchester rifle with scope glint!
+          const sniper = addTempProp(createBountyHunterSpirit(spiritMain, spiritSec, { lowQuality: lowQ }));
+          sniper.group.position.copy(engagePos);
+          sniper.group.rotation.y = moveYaw;
 
-          this.sound?.playCharge('western_winchester', move.color, 0.42 * am);
-          await runTween(0.4 * am, (t) => {
+          this.sound?.playCharge('western_winchester', move.color, 0.48 * am);
+          this.effects.spawnChargeAura(engagePos, spiritMain, spiritSec, { duration: 0.48 * am, height: 1.45, arcane: true, showOrb: false });
+          await runTween(0.46 * am, (t) => {
             const e = easeOutCubic(t);
-            rifle.setOpacity(Math.min(1, t * 2.5));
-            rifle.group.position.set(rifleBase.x, rifleBase.y - 0.12 * (1 - e), rifleBase.z);
-            const glintPulse = t > 0.45 ? Math.sin(((t - 0.45) / 0.55) * Math.PI) : 0;
-            rifle.setGlint(glintPulse);
-            attBody.rotation.x = -0.05 * e;
+            const glintPulse = t > 0.48 ? Math.sin(((t - 0.48) / 0.52) * Math.PI) : 0;
+            sniper.setPose({ rise: e, aim: easeInOutCubic(Math.min(1, t * 1.2)), glint: glintPulse, recoil: 0, time: t * 2.4, opacity: Math.min(1, t * 2.5) });
+            attBody.rotation.x = -0.04 * e;
           });
 
-          // Razor-sharp sniper shot + 4 sonic air-compression rings!
-          rifle.group.updateWorldMatrix(true, false);
-          const muzzlePos = rifle.muzzleLocal.clone().applyMatrix4(rifle.group.matrixWorld);
+          // Razor-sharp sniper shot + 4 sonic air-compression rings right from the Winchester muzzle!
+          const muzzlePos = sniper.getMuzzleWorld();
           this.sound?.playAttack(move.piece, 'western_winchester', move.color);
-          spawnWinchesterShot(this.effects, muzzlePos, victimChest, fxMain, fxSec, { duration: 0.52 * am });
+          spawnWinchesterShot(this.effects, muzzlePos, victimChest, fxMain, fxSec, { duration: 0.54 * am });
           this.effects.spawnCutLine(victimPos, moveYaw + Math.PI * 0.5, fxSec, { y: vicH * 0.56, tilt: 0.22, duration: 0.44 * am });
           this.effects.spawnImpactFlash(victimPos, fxMain, fxSec, { y: vicH * 0.56, radius: 0.62, duration: 0.34 * am });
           this.effects.spawnDustPuff(victimPos, 0xd9a466, { count: 10, scale: 0.2, duration: 0.65 });
-          this._shake = Math.max(this._shake, 0.13);
+          this._shake = Math.max(this._shake, 0.14);
 
-          await runTween(0.32 * am, (t) => {
+          await runTween(0.38 * am, (t) => {
             const e = easeOutCubic(t);
             const kick = Math.sin(Math.min(1, t * 2.5) * Math.PI);
-            rifle.group.position.copy(rifleBase).addScaledVector(unitDir, -0.14 * kick);
-            rifle.group.rotation.x = -0.16 * kick;
-            rifle.setOpacity(1 - Math.max(0, (t - 0.45) / 0.55));
-            attBody.rotation.x = -0.05 * (1 - e);
+            sniper.setPose({
+              rise: 1 + t * 0.1,
+              aim: 1,
+              glint: 0,
+              recoil: kick,
+              time: 2.4 + t * 2.2,
+              opacity: 1 - Math.max(0, (t - 0.45) / 0.55),
+            });
+            attBody.rotation.x = -0.04 * (1 - e);
             victim.position.copy(victimPos).addScaledVector(unitDir, e * 0.18);
             vicBody.rotation.z = 0.22 * e;
           });
         } else if (style === 'western_dynamite') {
-          // 6. PAWN — "Cartucho de Dinamite": Pawn leans back and lobs spinning red dynamite stick with sparking fuse!
-          await runTween(0.18 * am, (t) => {
+          // 6. PAWN — "Alma do Bandoleiro": Nimble bandana bandit spirit leaps out & hurls blazing Red Dynamite stick!
+          const bandit = addTempProp(createBanditSpirit(spiritMain, spiritSec, { lowQuality: lowQ }));
+          bandit.group.position.copy(engagePos);
+          bandit.group.rotation.y = moveYaw;
+
+          this.effects.spawnChargeAura(engagePos, spiritMain, spiritSec, { duration: 0.36 * am, height: 1.15, arcane: true, showOrb: false });
+          // Wind-up: bandit emerges with throwing arm cocked high holding sparkling red dynamite!
+          await runTween(0.3 * am, (t) => {
             const e = easeOutCubic(t);
-            attBody.rotation.x = -0.28 * e;
-            attacker.position.lerpVectors(engagePos, engagePos.clone().addScaledVector(unitDir, -0.12), e);
+            bandit.setPose({ rise: e, throwPhase: 0.08 * e, showDynamite: true, time: t * 2.0, opacity: Math.min(1, t * 2.8) });
+            attBody.rotation.x = -0.2 * e;
           });
 
-          const throwStart = attacker.position.clone().addScaledVector(unitDir, 0.16);
-          throwStart.y = attH * 0.72;
-          const flightDur = 0.42 * am;
+          // Whip arm forward to release point!
+          await runTween(0.12 * am, (t) => {
+            bandit.setPose({ rise: 1, throwPhase: 0.08 + t * 0.52, showDynamite: true, time: 2.0 + t * 0.8, opacity: 1 });
+            attBody.rotation.x = -0.2 + 0.35 * t;
+          });
+
+          const throwStart = bandit.getHandWorld();
+          const flightDur = 0.4 * am;
           this.sound?.playCharge('western_dynamite', move.color, flightDur);
           spawnDynamiteArc(this.effects, throwStart, victimChest, { duration: flightDur });
 
-          // Follow-through toss lean while dynamite spins through the air
+          // Follow-through crouch while spinning dynamite arcs toward enemy!
           await runTween(flightDur, (t) => {
-            const e = easeOutCubic(Math.min(1, t * 2.0));
-            attBody.rotation.x = -0.28 + 0.46 * e - 0.18 * Math.max(0, (t - 0.5) / 0.5);
-            attacker.position.lerpVectors(engagePos.clone().addScaledVector(unitDir, -0.12), engagePos, e);
+            const e = easeOutCubic(Math.min(1, t * 2.2));
+            bandit.setPose({
+              rise: 1,
+              throwPhase: 0.6 + e * 0.4,
+              showDynamite: false,
+              time: 2.8 + t * 2.4,
+              opacity: 1 - Math.max(0, (t - 0.55) / 0.45) * 0.45,
+            });
+            attBody.rotation.x = 0.15 * (1 - t);
           });
           attBody.rotation.x = 0;
 
-          // Compact punchy dynamite blast!
+          // Compact punchy dynamite blast while bandit spirit vanishes!
           this.sound?.playAttack(move.piece, 'western_dynamite', move.color);
           this._shake = Math.max(this._shake, 0.16);
           spawnWesternExplosion(this.effects, victimPos, 0xff7c24, 0xfff0a8, { radius: 0.92, duration: 0.65 * am, heavy: false });
-          await runTween(0.18 * am, (t) => {
+          await runTween(0.22 * am, (t) => {
             const e = easeOutCubic(t);
+            bandit.setPose({ rise: 1 + t * 0.12, throwPhase: 1, showDynamite: false, time: 5.2 + t, opacity: 0.55 * (1 - e) });
             victim.position.set(victimPos.x, e * 0.26, victimPos.z);
             vicBody.rotation.x = -0.38 * e;
           });

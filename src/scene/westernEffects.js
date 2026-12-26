@@ -1070,3 +1070,611 @@ export function spawnDynamiteArc(effects, startPos, endPos, { duration = 0.44 } 
   };
   effects.active.push(entry);
 }
+
+/* ============================================================================
+ *  SPECTRAL WESTERN SPIRITS ("Almas do Velho Oeste")
+ *  Shared articulated glowing humanoid silhouette + 5 signature piece spirits
+ * ============================================================================ */
+
+function makeSpectralMaterials(color = 0xffb340, secondary = 0xfff3c4) {
+  const spiritMat = new THREE.MeshStandardMaterial({
+    color,
+    emissive: color,
+    emissiveIntensity: 1.4,
+    roughness: 0.26,
+    metalness: 0.18,
+    transparent: true,
+    opacity: 0,
+  });
+  const flameMat = new THREE.MeshBasicMaterial({
+    color: secondary,
+    transparent: true,
+    opacity: 0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const emberMat = new THREE.MeshBasicMaterial({
+    color,
+    transparent: true,
+    opacity: 0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const eyeMat = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0,
+  });
+  return { spiritMat, flameMat, emberMat, eyeMat };
+}
+
+function buildCowboyHat(mats, { style = 'wide' } = {}) {
+  const hat = new THREE.Group();
+  if (style === 'kepi') {
+    // Frontier cavalry artilleryman kepi cap
+    const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.145, 0.16, 0.13, 12), mats.spiritMat);
+    crown.position.y = 0.06;
+    crown.rotation.x = 0.18;
+    const visor = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.022, 10, 1, false, -Math.PI * 0.45, Math.PI * 0.9), mats.spiritMat);
+    visor.position.set(0, 0.01, 0.08);
+    visor.rotation.x = 0.18;
+    const band = new THREE.Mesh(new THREE.TorusGeometry(0.155, 0.015, 6, 16), mats.flameMat);
+    band.rotation.x = Math.PI / 2;
+    band.position.y = 0.025;
+    hat.add(crown, visor, band);
+    return hat;
+  }
+
+  // Iconic Spaghetti Western wide-brimmed hat (curved saucer brim + pinched crown + glowing band)
+  const brimR = style === 'cowgirl' ? 0.34 : style === 'worn' ? 0.31 : 0.36;
+  const brim = new THREE.Mesh(new THREE.CylinderGeometry(brimR, brimR * 1.04, 0.024, 18), mats.spiritMat);
+  brim.scale.set(0.95, 1, 1.14);
+  const brimRim = new THREE.Mesh(new THREE.TorusGeometry(brimR * 0.98, 0.014, 6, 20), mats.flameMat);
+  brimRim.rotation.x = Math.PI / 2;
+  brimRim.scale.set(0.95, 1.14, 1);
+
+  const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.175, 0.21, 12), mats.spiritMat);
+  crown.position.y = 0.105;
+  crown.scale.set(0.92, 1, 1.12);
+
+  const band = new THREE.Mesh(new THREE.TorusGeometry(0.17, 0.016, 6, 16), mats.flameMat);
+  band.rotation.x = Math.PI / 2;
+  band.position.y = 0.032;
+  band.scale.set(0.94, 1.12, 1);
+
+  hat.add(brim, brimRim, crown, band);
+  return hat;
+}
+
+/**
+ * Shared articulated Western Spirit humanoid (facing +Z, emerging from spectral waist mist).
+ */
+function buildWesternHumanoid(color, secondary, {
+  scale = 1.0,
+  hatStyle = 'wide',
+  garment = 'poncho', // 'poncho' | 'cape' | 'duster' | 'bandit' | 'tunic'
+  bandana = false,
+  bandolier = false,
+  hairPlumes = false,
+  lowQuality = false,
+} = {}) {
+  const root = new THREE.Group();
+  const mats = makeSpectralMaterials(color, secondary);
+
+  const bodyPivot = new THREE.Group();
+  bodyPivot.position.set(0, 0.92, 0);
+  root.add(bodyPivot);
+
+  // Swirling spectral ghost tail rising out of the Staunton chess piece below
+  const mistCone = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.98, 12, 1, true), mats.emberMat);
+  mistCone.rotation.x = Math.PI;
+  mistCone.position.y = -0.34;
+  bodyPivot.add(mistCone);
+
+  const mistRings = [];
+  for (let i = 0; i < 2; i++) {
+    const mr = new THREE.Mesh(new THREE.TorusGeometry(0.24 + i * 0.1, 0.02, 6, 18), mats.flameMat);
+    mr.rotation.x = Math.PI / 2 + (i === 0 ? 0.16 : -0.14);
+    mr.position.y = -0.52 + i * 0.24;
+    bodyPivot.add(mr);
+    mistRings.push(mr);
+  }
+
+  // Heroic torso + shoulders + waist belt
+  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.16, 0.56, 10), mats.spiritMat);
+  torso.position.y = 0.22;
+  torso.scale.set(1.16, 1, 0.78);
+  bodyPivot.add(torso);
+
+  const chest = new THREE.Mesh(new THREE.SphereGeometry(0.23, 10, 8), mats.spiritMat);
+  chest.position.set(0, 0.42, 0.02);
+  chest.scale.set(1.18, 0.75, 0.85);
+  bodyPivot.add(chest);
+
+  const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.175, 0.18, 0.07, 12), mats.flameMat);
+  belt.position.y = -0.02;
+  belt.scale.set(1.12, 1, 0.84);
+  bodyPivot.add(belt);
+
+  if (bandolier) {
+    const strap = new THREE.Mesh(new THREE.TorusGeometry(0.26, 0.022, 6, 18), mats.flameMat);
+    strap.position.set(0, 0.24, 0.02);
+    strap.rotation.set(0.25, 0.2, -0.62);
+    strap.scale.set(1.05, 1.35, 0.65);
+    bodyPivot.add(strap);
+  }
+
+  // Flowing garment (poncho / duster coat / cowgirl cape) — panels billow dynamically!
+  const cloakPlumes = [];
+  if (garment === 'poncho') {
+    const mantle = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.42, 0.42, 12, 1, true), mats.emberMat);
+    mantle.position.set(0, 0.36, -0.02);
+    mantle.scale.set(1.12, 1, 0.92);
+    bodyPivot.add(mantle);
+    for (let i = 0; i < 4; i++) {
+      const p = new THREE.Mesh(new THREE.PlaneGeometry(0.32, 0.78), mats.emberMat);
+      p.position.set((i - 1.5) * 0.14, 0.18, -0.22 - (i % 2) * 0.05);
+      p.rotation.x = 0.42;
+      bodyPivot.add(p);
+      cloakPlumes.push({ mesh: p, baseRotX: 0.42, phase: i * 1.05 });
+    }
+  } else if (garment === 'cape' || garment === 'duster') {
+    const count = garment === 'duster' ? 5 : 4;
+    for (let i = 0; i < count; i++) {
+      const f = (i - (count - 1) * 0.5) / Math.max(1, count - 1);
+      const tail = new THREE.Mesh(new THREE.PlaneGeometry(0.28, garment === 'duster' ? 0.96 : 0.88), mats.emberMat);
+      tail.position.set(f * 0.42, 0.06, -0.22 - Math.abs(f) * 0.06);
+      tail.rotation.x = 0.46;
+      tail.rotation.y = f * 0.35;
+      bodyPivot.add(tail);
+      cloakPlumes.push({ mesh: tail, baseRotX: 0.46, phase: i * 0.9 });
+    }
+  } else if (garment === 'bandit') {
+    // Collar scarf / bandana tails fluttering behind
+    for (let i = 0; i < 2; i++) {
+      const scarf = new THREE.Mesh(new THREE.PlaneGeometry(0.14, 0.42), mats.flameMat);
+      scarf.position.set((i === 0 ? -0.08 : 0.08), 0.44, -0.18);
+      scarf.rotation.x = 0.65;
+      bodyPivot.add(scarf);
+      cloakPlumes.push({ mesh: scarf, baseRotX: 0.65, phase: i * 1.4 });
+    }
+  }
+
+  // Head + Glowing Eyes + Hat (+ optional Bandana & Hair)
+  const headGroup = new THREE.Group();
+  headGroup.position.set(0, 0.68, 0.02);
+  bodyPivot.add(headGroup);
+
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.155, 12, 10), mats.spiritMat);
+  head.scale.set(0.92, 1.08, 0.96);
+  headGroup.add(head);
+
+  for (const s of [-1, 1]) {
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.024, 6, 6), mats.eyeMat);
+    eye.position.set(s * 0.058, 0.025, 0.135);
+    headGroup.add(eye);
+  }
+
+  if (bandana) {
+    const mask = new THREE.Mesh(new THREE.ConeGeometry(0.145, 0.22, 8), mats.flameMat);
+    mask.rotation.x = Math.PI;
+    mask.position.set(0, -0.075, 0.045);
+    headGroup.add(mask);
+  }
+
+  if (hairPlumes) {
+    for (let i = 0; i < 3; i++) {
+      const hp = new THREE.Mesh(new THREE.ConeGeometry(0.065, 0.38, 6), mats.flameMat);
+      hp.position.set((i - 1) * 0.09, -0.02, -0.14);
+      hp.rotation.x = -1.65;
+      headGroup.add(hp);
+      cloakPlumes.push({ mesh: hp, baseRotX: -1.65, phase: i * 1.2 + 0.5 });
+    }
+  }
+
+  const hat = buildCowboyHat(mats, { style: hatStyle });
+  hat.position.set(0, 0.115, 0);
+  if (hatStyle === 'worn') hat.rotation.z = -0.1;
+  headGroup.add(hat);
+
+  // Articulated Arms (shoulder -> upperArm -> elbow -> forearm -> handMount)
+  const makeArm = (side) => {
+    const shoulder = new THREE.Group();
+    shoulder.position.set(side * 0.28, 0.44, 0.01);
+    const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.064, 0.052, 0.34, 8), mats.spiritMat);
+    upper.position.y = -0.17;
+    shoulder.add(upper);
+
+    const elbow = new THREE.Group();
+    elbow.position.y = -0.33;
+    shoulder.add(elbow);
+
+    const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.044, 0.32, 8), mats.spiritMat);
+    forearm.position.y = -0.16;
+    elbow.add(forearm);
+
+    const hand = new THREE.Group();
+    hand.position.y = -0.33;
+    const fist = new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 6), mats.flameMat);
+    hand.add(fist);
+    elbow.add(hand);
+
+    bodyPivot.add(shoulder);
+    return { shoulder, elbow, hand };
+  };
+
+  const armR = makeArm(-1); // In +Z facing coords, -X is character's Right!
+  const armL = makeArm(1);
+
+  let light = null;
+  if (!lowQuality) {
+    light = new THREE.PointLight(color, 0, 7.0, 1.6);
+    light.position.set(0, 1.55, 0.25);
+    root.add(light);
+  }
+
+  root.scale.setScalar(scale);
+
+  const applyBaseVisuals = (time, opacity) => {
+    const a = Math.max(0, Math.min(1, opacity));
+    mats.spiritMat.opacity = a * 0.82;
+    mats.flameMat.opacity = a * 0.78;
+    mats.emberMat.opacity = a * 0.56;
+    mats.eyeMat.opacity = a;
+    if (light) light.intensity = a * 6.0;
+    for (let i = 0; i < mistRings.length; i++) {
+      mistRings[i].rotation.z = time * (i === 0 ? 3.2 : -2.6);
+    }
+    for (const cp of cloakPlumes) {
+      cp.mesh.rotation.x = cp.baseRotX + Math.sin(time * 9.5 + cp.phase) * 0.14;
+      cp.mesh.rotation.z = Math.cos(time * 7.2 + cp.phase) * 0.1;
+    }
+  };
+
+  return { root, bodyPivot, headGroup, armR, armL, mats, applyBaseVisuals };
+}
+
+/**
+ * 1. KING — "Alma do Pistoleiro" (Clint Eastwood Poncho Gunslinger wielding Spectral Colt)
+ */
+export function createGunslingerSpirit(color = 0xffb840, secondary = 0xfff4c2, { lowQuality = false } = {}) {
+  const h = buildWesternHumanoid(color, secondary, {
+    scale: 1.12,
+    hatStyle: 'wide',
+    garment: 'poncho',
+    lowQuality,
+  });
+  const colt = createSpectralColt(color, secondary);
+  colt.group.scale.setScalar(1.22);
+  // Align colt pointing outward from hand when arm extends forward (+Z)
+  colt.group.rotation.x = Math.PI / 2;
+  colt.group.position.set(0, -0.06, 0.04);
+  h.armR.hand.add(colt.group);
+
+  return {
+    group: h.root,
+    setPose({ rise = 1, aim = 1, recoil = 0, time = 0, opacity = 1 } = {}) {
+      h.bodyPivot.position.y = 0.62 + rise * 0.54;
+      h.bodyPivot.rotation.y = -0.22 * aim;
+      h.headGroup.rotation.y = 0.22 * aim;
+
+      // Right arm sweeps smoothly from hip quick-draw to downward-angled aim at opponent chest + kickback on fire!
+      h.armR.shoulder.rotation.x = (-0.25 - 0.98 * aim) - recoil * 0.48;
+      h.armR.shoulder.rotation.z = -0.1 * aim;
+      h.armR.elbow.rotation.x = -0.45 * (1 - aim) - recoil * 0.16;
+      colt.hammer.rotation.x = -0.35 - 0.55 * aim;
+
+      // Left arm poised heroically near belt
+      h.armL.shoulder.rotation.x = 0.18;
+      h.armL.shoulder.rotation.z = 0.28;
+      h.armL.elbow.rotation.x = -0.55;
+
+      h.applyBaseVisuals(time, opacity);
+      colt.setOpacity(opacity);
+    },
+    getMuzzleWorld(out = new THREE.Vector3()) {
+      colt.group.updateWorldMatrix(true, false);
+      return out.copy(colt.muzzleLocal).applyMatrix4(colt.group.matrixWorld);
+    },
+    dispose() {
+      disposeGroup(h.root);
+    },
+  };
+}
+
+/**
+ * 2. QUEEN — "Alma da Dama da Fronteira" (Cowgirl Spirit whirling Golden Lasso + Fan-Fire Colt)
+ */
+export function createCowgirlSpirit(color = 0xffb840, secondary = 0xfff4c2, { lowQuality = false } = {}) {
+  const h = buildWesternHumanoid(color, secondary, {
+    scale: 1.08,
+    hatStyle: 'cowgirl',
+    garment: 'cape',
+    hairPlumes: true,
+    bandolier: true,
+    lowQuality,
+  });
+
+  // Right hand: blazing Colt for 3 rapid fan-fire shots
+  const colt = createSpectralColt(color, secondary);
+  colt.group.scale.setScalar(1.12);
+  colt.group.rotation.x = Math.PI / 2;
+  colt.group.position.set(0, -0.05, 0.04);
+  h.armR.hand.add(colt.group);
+
+  // Left hand: whirling overhead golden lasso loop!
+  const lassoSpin = new THREE.Group();
+  lassoSpin.position.set(0, -0.08, 0);
+  const loopMesh = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.024, 8, 28), h.mats.flameMat);
+  loopMesh.rotation.x = Math.PI / 2;
+  loopMesh.position.set(0.18, 0.12, 0);
+  const loopGlow = new THREE.Mesh(new THREE.TorusGeometry(0.45, 0.048, 6, 24), h.mats.emberMat);
+  loopGlow.rotation.x = Math.PI / 2;
+  loopGlow.position.copy(loopMesh.position);
+  lassoSpin.add(loopMesh, loopGlow);
+  h.armL.hand.add(lassoSpin);
+
+  return {
+    group: h.root,
+    setPose({ rise = 1, whirl = 1, aim = 0, recoil = 0, time = 0, opacity = 1 } = {}) {
+      h.bodyPivot.position.y = 0.6 + rise * 0.56;
+      h.bodyPivot.rotation.y = -0.26 * aim + Math.sin(time * 5) * 0.08 * whirl;
+      h.headGroup.rotation.y = 0.24 * aim;
+
+      // Left arm raised high whirling the golden lasso loop overhead
+      h.armL.shoulder.rotation.x = -2.45 * whirl - 0.35 * (1 - whirl);
+      h.armL.shoulder.rotation.z = 0.55 * whirl;
+      h.armL.elbow.rotation.x = -0.45;
+      lassoSpin.rotation.y = time * 15;
+      lassoSpin.visible = whirl > 0.08;
+
+      // Right arm draws & aims slightly downward into the lifted victim
+      h.armR.shoulder.rotation.x = (-0.2 - 1.05 * aim) - recoil * 0.4;
+      h.armR.elbow.rotation.x = -0.4 * (1 - aim);
+
+      h.applyBaseVisuals(time, opacity);
+      colt.setOpacity(opacity * (0.35 + aim * 0.65));
+    },
+    getMuzzleWorld(out = new THREE.Vector3()) {
+      colt.group.updateWorldMatrix(true, false);
+      return out.copy(colt.muzzleLocal).applyMatrix4(colt.group.matrixWorld);
+    },
+    dispose() {
+      disposeGroup(h.root);
+    },
+  };
+}
+
+/**
+ * 3. ROOK — "Alma do Artilheiro do Forte" (Giant Spectral Wheeled Frontier Cannon + Cavalry Gunner!)
+ */
+export function createArtillerySpirit(color = 0xff942e, secondary = 0xfff0b8, { lowQuality = false } = {}) {
+  const root = new THREE.Group();
+  const mats = makeSpectralMaterials(color, secondary);
+
+  // Spectral wheeled frontier cannon mounted dramatically over the Rook's battlements
+  const cannonPivot = new THREE.Group();
+  cannonPivot.position.set(0, 1.32, 0.06);
+  root.add(cannonPivot);
+
+  const carriage = new THREE.Group();
+  cannonPivot.add(carriage);
+
+  // Heavy tapered bronze-gold cannon barrel (+Z forward)
+  const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.175, 1.18, 14), mats.spiritMat);
+  barrel.rotation.x = Math.PI / 2;
+  barrel.position.set(0, 0.16, 0.12);
+  carriage.add(barrel);
+
+  // Decorative barrel reinforcement bands + flared muzzle ring
+  for (const [zPos, r] of [[-0.36, 0.18], [-0.02, 0.155], [0.36, 0.135], [0.69, 0.138]]) {
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(r, 0.02, 8, 18), mats.flameMat);
+    ring.position.set(0, 0.16, zPos);
+    carriage.add(ring);
+  }
+  const cascabel = new THREE.Mesh(new THREE.SphereGeometry(0.085, 8, 8), mats.flameMat);
+  cascabel.position.set(0, 0.16, -0.5);
+  carriage.add(cascabel);
+
+  // Angled wooden cannon trail
+  const trail = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.12, 0.88), mats.spiritMat);
+  trail.position.set(0, -0.02, -0.22);
+  trail.rotation.x = 0.24;
+  carriage.add(trail);
+
+  // Axle + 2 large 8-spoked frontier artillery wheels
+  const axle = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.84, 8), mats.flameMat);
+  axle.rotation.z = Math.PI / 2;
+  axle.position.set(0, -0.02, 0.1);
+  carriage.add(axle);
+
+  const wheels = [];
+  for (const s of [-1, 1]) {
+    const wheel = new THREE.Group();
+    wheel.position.set(s * 0.4, -0.02, 0.1);
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.028, 8, 22), mats.spiritMat);
+    rim.rotation.y = Math.PI / 2;
+    const glowRim = new THREE.Mesh(new THREE.TorusGeometry(0.33, 0.015, 6, 22), mats.flameMat);
+    glowRim.rotation.y = Math.PI / 2;
+    const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.09, 8), mats.flameMat);
+    hub.rotation.z = Math.PI / 2;
+    wheel.add(rim, glowRim, hub);
+    for (let k = 0; k < 4; k++) {
+      const spoke = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.013, 0.62, 6), mats.spiritMat);
+      spoke.rotation.x = (k * Math.PI) / 4;
+      wheel.add(spoke);
+    }
+    carriage.add(wheel);
+    wheels.push(wheel);
+  }
+
+  // Cavalry artilleryman standing beside the breech in a kepi cap!
+  const gunner = buildWesternHumanoid(color, secondary, {
+    scale: 0.86,
+    hatStyle: 'kepi',
+    garment: 'tunic',
+    bandolier: true,
+    lowQuality: true,
+  });
+  gunner.root.position.set(-0.52, 0.34, -0.42);
+  gunner.root.rotation.y = 0.28;
+  root.add(gunner.root);
+
+  let light = null;
+  if (!lowQuality) {
+    light = new THREE.PointLight(color, 0, 7.5, 1.6);
+    light.position.set(0, 1.65, 0.35);
+    root.add(light);
+  }
+
+  const muzzleLocal = new THREE.Vector3(0, 0.16, 0.74);
+
+  return {
+    group: root,
+    setPose({ rise = 1, recoil = 0, pull = 0, time = 0, opacity = 1 } = {}) {
+      cannonPivot.position.y = 1.0 + rise * 0.34;
+      carriage.position.z = -recoil * 0.32;
+      barrel.rotation.x = Math.PI / 2 - recoil * 0.14;
+      for (const w of wheels) w.rotation.x = -recoil * 0.9;
+
+      // Gunner leans forward and yanks firing lanyard
+      gunner.bodyPivot.position.y = 0.72 + rise * 0.2;
+      gunner.armR.shoulder.rotation.x = -1.1 - pull * 0.45;
+      gunner.armR.shoulder.rotation.z = -0.35;
+      gunner.armL.shoulder.rotation.x = -0.75;
+      gunner.armL.shoulder.rotation.z = 0.25;
+      gunner.applyBaseVisuals(time, opacity);
+
+      const a = Math.max(0, Math.min(1, opacity));
+      mats.spiritMat.opacity = a * 0.85;
+      mats.flameMat.opacity = a * 0.82;
+      mats.emberMat.opacity = a * 0.55;
+      if (light) light.intensity = a * 7.0;
+    },
+    getMuzzleWorld(out = new THREE.Vector3()) {
+      carriage.updateWorldMatrix(true, false);
+      return out.copy(muzzleLocal).applyMatrix4(carriage.matrixWorld);
+    },
+    dispose() {
+      disposeGroup(root);
+    },
+  };
+}
+
+/**
+ * 4. BISHOP — "Alma do Caçador de Recompensas" (Long-Duster Bounty Hunter Sniper shouldering Winchester Rifle!)
+ */
+export function createBountyHunterSpirit(color = 0xffb840, secondary = 0xfff4c2, { lowQuality = false } = {}) {
+  const h = buildWesternHumanoid(color, secondary, {
+    scale: 1.12,
+    hatStyle: 'wide',
+    garment: 'duster',
+    bandolier: true,
+    lowQuality,
+  });
+
+  // Large gleaming Winchester rifle mounted cleanly at shoulder level!
+  const rifleHolder = new THREE.Group();
+  rifleHolder.position.set(-0.22, 0.42, 0.24);
+  const rifle = createWinchesterRifle(color, secondary);
+  rifle.group.scale.setScalar(1.28);
+  rifleHolder.add(rifle.group);
+  h.bodyPivot.add(rifleHolder);
+
+  return {
+    group: h.root,
+    setPose({ rise = 1, aim = 1, glint = 0, recoil = 0, time = 0, opacity = 1 } = {}) {
+      h.bodyPivot.position.y = 0.62 + rise * 0.54;
+      h.bodyPivot.rotation.y = -0.24 * aim;
+      h.headGroup.rotation.y = 0.24 * aim;
+      h.headGroup.rotation.x = 0.16 * aim;
+
+      // Both arms braced onto the downward-aimed Winchester rifle
+      h.armR.shoulder.rotation.x = -1.1 * aim - recoil * 0.24;
+      h.armR.shoulder.rotation.z = -0.18;
+      h.armR.elbow.rotation.x = -0.78 * aim;
+
+      h.armL.shoulder.rotation.x = -1.16 * aim - recoil * 0.16;
+      h.armL.shoulder.rotation.z = -0.52 * aim;
+      h.armL.elbow.rotation.x = -0.45 * aim;
+
+      rifleHolder.position.set(-0.22, 0.41 + recoil * 0.04, 0.24 - recoil * 0.16);
+      rifleHolder.rotation.x = 0.34 * aim - recoil * 0.22;
+      rifle.setOpacity(opacity);
+      rifle.setGlint(glint);
+
+      h.applyBaseVisuals(time, opacity);
+    },
+    getMuzzleWorld(out = new THREE.Vector3()) {
+      rifle.group.updateWorldMatrix(true, false);
+      return out.copy(rifle.muzzleLocal).applyMatrix4(rifle.group.matrixWorld);
+    },
+    dispose() {
+      disposeGroup(h.root);
+    },
+  };
+}
+
+/**
+ * 5. PAWN — "Alma do Bandoleiro" (Nimble Bandana Bandit Spirit winding up & hurling Red Dynamite!)
+ */
+export function createBanditSpirit(color = 0xffa838, secondary = 0xfff0b2, { lowQuality = false } = {}) {
+  const h = buildWesternHumanoid(color, secondary, {
+    scale: 0.94,
+    hatStyle: 'worn',
+    garment: 'bandit',
+    bandana: true,
+    lowQuality,
+  });
+
+  // Red dynamite stick gripped in right hand before release!
+  const dynGroup = new THREE.Group();
+  const redMat = new THREE.MeshStandardMaterial({ color: 0xd6281c, emissive: 0x6b1008, emissiveIntensity: 0.8, roughness: 0.45 });
+  const bandMat = new THREE.MeshStandardMaterial({ color: 0x26211e, roughness: 0.6, metalness: 0.5 });
+  const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.34, 10), redMat);
+  const b1 = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.032, 10), bandMat);
+  b1.position.y = 0.08;
+  const b2 = b1.clone();
+  b2.position.y = -0.08;
+  const spark = makeStarburstFlare(0xfff0a0, 0.36);
+  spark.group.position.set(0.06, 0.23, 0);
+  dynGroup.add(stick, b1, b2, spark.group);
+  dynGroup.position.set(0, -0.08, 0.05);
+  dynGroup.rotation.z = 0.35;
+  h.armR.hand.add(dynGroup);
+
+  return {
+    group: h.root,
+    setPose({ rise = 1, throwPhase = 0, showDynamite = true, time = 0, opacity = 1 } = {}) {
+      // throwPhase: 0 (cocked far back overhead) -> 1 (full athletic overhand follow-through!)
+      h.bodyPivot.position.y = 0.48 + rise * 0.44;
+      h.bodyPivot.rotation.x = -0.22 + throwPhase * 0.48;
+      h.bodyPivot.rotation.y = -0.35 + throwPhase * 0.58;
+      h.headGroup.rotation.y = 0.3 - throwPhase * 0.45;
+
+      // Right throwing arm whips from way behind head (-2.85 rad) straight forward (-0.95 rad)
+      h.armR.shoulder.rotation.x = -2.85 + throwPhase * 2.05;
+      h.armR.shoulder.rotation.z = -0.25;
+      h.armR.elbow.rotation.x = -0.65 * (1 - throwPhase);
+
+      // Left arm points forward for balance then sweeps back
+      h.armL.shoulder.rotation.x = -1.2 + throwPhase * 1.45;
+      h.armL.shoulder.rotation.z = 0.38;
+
+      dynGroup.visible = showDynamite;
+      spark.group.rotation.z = time * 18;
+      spark.group.scale.setScalar(0.85 + Math.sin(time * 42) * 0.25);
+
+      h.applyBaseVisuals(time, opacity);
+    },
+    getHandWorld(out = new THREE.Vector3()) {
+      h.armR.hand.updateWorldMatrix(true, false);
+      return h.armR.hand.getWorldPosition(out);
+    },
+    dispose() {
+      disposeGroup(h.root);
+    },
+  };
+}
+
