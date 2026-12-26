@@ -1914,3 +1914,301 @@ export function createBanditSpirit(color = 0xffa838, secondary = 0xfff0b2, { low
   };
 }
 
+/* ============================================================================
+ *  NANO BANANA HOLOGRAPHIC FIRE SPIRITS ("Almas Fotorrealistas do Faroeste")
+ *  Uses the 6 dedicated pure-black Nano Banana spirit artworks rendered via a
+ *  dual-layer GPU living-fire shader (warm contrast backing + additive flame
+ *  shimmer + upward reveal wipe + auto-facing flip + exact 3D muzzle anchors).
+ * ============================================================================ */
+
+const SPIRIT_ART_SPECS = {
+  king:   { url: './themes/faroeste/spirits/spirit-king.jpg',   size: 2.45, baseY: 1.56, anchorX: 0.44, muzzle: [0.93, 0.72] },
+  queen:  { url: './themes/faroeste/spirits/spirit-queen.jpg',  size: 2.42, baseY: 1.52, anchorX: 0.45, muzzle: [0.92, 0.61] },
+  knight: { url: './themes/faroeste/spirits/spirit-knight.jpg', size: 2.52, baseY: 1.46, anchorX: 0.48, muzzle: [0.86, 0.48] },
+  rook:   { url: './themes/faroeste/spirits/spirit-rook.jpg',   size: 2.52, baseY: 1.54, anchorX: 0.46, muzzle: [0.93, 0.58] },
+  bishop: { url: './themes/faroeste/spirits/spirit-bishop.jpg', size: 2.52, baseY: 1.54, anchorX: 0.44, muzzle: [0.93, 0.68], glint: [0.68, 0.71] },
+  pawn:   { url: './themes/faroeste/spirits/spirit-pawn.jpg',   size: 2.18, baseY: 1.38, anchorX: 0.48, muzzle: [0.27, 0.79] },
+};
+
+const SPIRIT_TEX_CACHE = new Map();
+const _spiritTexLoader = new THREE.TextureLoader();
+
+function getSpiritTexture(kind) {
+  const spec = SPIRIT_ART_SPECS[kind] || SPIRIT_ART_SPECS.king;
+  if (SPIRIT_TEX_CACHE.has(kind)) return SPIRIT_TEX_CACHE.get(kind);
+  const tex = _spiritTexLoader.load(spec.url);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  SPIRIT_TEX_CACHE.set(kind, tex);
+  return tex;
+}
+
+/**
+ * Preloads all 6 Nano Banana Faroeste spirit textures so the very first capture has zero pop-in.
+ */
+export function preloadWesternSpirits() {
+  for (const kind of Object.keys(SPIRIT_ART_SPECS)) {
+    getSpiritTexture(kind);
+  }
+}
+
+function createSpiritArtShader(tex, {
+  tint = new THREE.Vector3(1.12, 0.96, 0.76),
+  boost = 1.25,
+  shimmerAmp = 1.0,
+  isBacking = false,
+} = {}) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uMap: { value: tex },
+      uTime: { value: 0 },
+      uOpacity: { value: 0 },
+      uFlipX: { value: 0 },
+      uReveal: { value: 1 },
+      uTint: { value: tint.clone() },
+      uBoost: { value: boost },
+      uShimmerAmp: { value: shimmerAmp },
+      uIsBacking: { value: isBacking ? 1.0 : 0.0 },
+    },
+    vertexShader: `
+      uniform float uTime;
+      uniform float uShimmerAmp;
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        vec3 pos = position;
+        // Subtle living-flame breathing sway toward the upper silhouette
+        float sway = sin(uv.y * 5.2 - uTime * 4.8 + uv.x * 2.5) * 0.026 * uv.y * uShimmerAmp;
+        pos.x += sway;
+        pos.z += cos(uv.y * 4.5 - uTime * 3.9) * 0.018 * uv.y * uShimmerAmp;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform sampler2D uMap;
+      uniform float uTime;
+      uniform float uOpacity;
+      uniform float uFlipX;
+      uniform float uReveal;
+      uniform vec3 uTint;
+      uniform float uBoost;
+      uniform float uShimmerAmp;
+      uniform float uIsBacking;
+      varying vec2 vUv;
+      void main() {
+        vec2 uv = vUv;
+        if (uFlipX > 0.5) uv.x = 1.0 - uv.x;
+
+        // Subtle heat-shimmer UV ripple (living fire motion without blurring crisp Nano Banana art!)
+        float rx = sin(uv.y * 17.0 - uTime * 7.2 + uv.x * 5.5) * 0.0032 * uShimmerAmp;
+        float ry = cos(uv.x * 15.0 - uTime * 5.6) * 0.0022 * uShimmerAmp;
+        vec2 suv = clamp(uv + vec2(rx, ry), 0.002, 0.998);
+
+        vec3 tex = texture2D(uMap, suv).rgb;
+
+        // Smooth border feathering so zero rectangular edges can EVER appear
+        float edgeX = smoothstep(0.0, 0.055, vUv.x) * smoothstep(1.0, 0.945, vUv.x);
+        float edgeY = smoothstep(0.0, 0.055, vUv.y) * smoothstep(1.0, 0.945, vUv.y);
+        float edgeMask = edgeX * edgeY;
+
+        // Upward fiery emergence wipe (uReveal: 0 -> 1 rises out of the chess piece!)
+        float waveEdge = sin(vUv.x * 16.0 + uTime * 7.5) * 0.045;
+        float revealMask = smoothstep(vUv.y - 0.16, vUv.y + 0.05, uReveal + waveEdge);
+
+        // Clean pure-black removal
+        float lum = max(tex.r, max(tex.g, tex.b));
+        float blackCut = smoothstep(0.045, 0.21, lum);
+        float mask = blackCut * edgeMask * revealMask * uOpacity;
+
+        if (uIsBacking > 0.5) {
+          // Warm dark-amber contrast backing so spirit stays ultra-crisp even over bright sandstone tiles!
+          float a = clamp(pow(lum, 0.72) * mask * 0.74, 0.0, 0.82);
+          if (a < 0.015) discard;
+          vec3 backCol = tex * uTint * 0.42;
+          gl_FragColor = vec4(backCol, a);
+        } else {
+          // Blazing luminous Nano Banana fire layer (AdditiveBlending!)
+          float pulse = 0.95 + 0.07 * sin(uTime * 10.5 + uv.y * 9.0);
+          vec3 col = tex * uTint * uBoost * pulse * mask;
+          float a = clamp(lum * mask, 0.0, 1.0);
+          if (a < 0.01) discard;
+          gl_FragColor = vec4(col, a);
+        }
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: isBacking ? THREE.NormalBlending : THREE.AdditiveBlending,
+  });
+}
+
+/**
+ * Creates a shimmering 3D holographic Nano Banana Western Fire Spirit that:
+ * - Always faces the camera cleanly upright (cylindrical-hybrid billboard)
+ * - Automatically flips horizontally so the character ALWAYS faces the enemy target
+ * - Renders dual-layer (warm contrast backing + blazing additive fire + volumetric depth echo)
+ * - Reports exact 3D world-space muzzle/hand/glint anchor coordinates for 3D bullets/lasso/cannonball/dynamite!
+ */
+export function createNanoBananaSpirit(kind, color = 'w', { lowQuality = false } = {}) {
+  const spec = SPIRIT_ART_SPECS[kind] || SPIRIT_ART_SPECS.king;
+  const tex = getSpiritTexture(kind);
+  const isWhite = color === 'w';
+  // White: solar golden sunset fire; Black: blazing copper-crimson inferno!
+  const tint = isWhite
+    ? new THREE.Vector3(1.12, 0.98, 0.80)
+    : new THREE.Vector3(1.26, 0.64, 0.36);
+  const lightHex = isWhite ? 0xffb840 : 0xff6220;
+
+  const root = new THREE.Group();
+  const billPivot = new THREE.Group();
+  root.add(billPivot);
+
+  const planeGroup = new THREE.Group();
+  billPivot.add(planeGroup);
+
+  const planeGeo = new THREE.PlaneGeometry(spec.size, spec.size, 8, 10);
+
+  // Layer 1: Warm dark-amber contrast backing (keeps art super legible against bright tiles & sky!)
+  const backMat = createSpiritArtShader(tex, { tint, boost: 0.9, shimmerAmp: 0.8, isBacking: true });
+  const backMesh = new THREE.Mesh(planeGeo, backMat);
+  backMesh.position.z = -0.018;
+  backMesh.renderOrder = 4;
+  planeGroup.add(backMesh);
+
+  // Layer 2: Blazing photorealistic Nano Banana fire layer (AdditiveBlending!)
+  const frontMat = createSpiritArtShader(tex, { tint, boost: 1.24, shimmerAmp: 1.0, isBacking: false });
+  const frontMesh = new THREE.Mesh(planeGeo, frontMat);
+  frontMesh.position.z = 0.01;
+  frontMesh.renderOrder = 5;
+  planeGroup.add(frontMesh);
+
+  // Layer 3: Subtle holographic rear depth echo (gives 3D volume off-axis!)
+  let echoMat = null;
+  if (!lowQuality) {
+    echoMat = createSpiritArtShader(tex, { tint, boost: 0.72, shimmerAmp: 1.6, isBacking: false });
+    const echoMesh = new THREE.Mesh(planeGeo, echoMat);
+    echoMesh.position.z = -0.095;
+    echoMesh.scale.setScalar(1.06);
+    echoMesh.renderOrder = 3;
+    planeGroup.add(echoMesh);
+  }
+
+  // Optional 3D starburst scope glint (used by Bishop's Winchester rifle!)
+  let glintFlare = null;
+  if (spec.glint) {
+    glintFlare = makeStarburstFlare(isWhite ? 0xfff8dc : 0xffd27a, 0.52);
+    glintFlare.mat.opacity = 0;
+    glintFlare.group.position.z = 0.06;
+    planeGroup.add(glintFlare.group);
+  }
+
+  let light = null;
+  if (!lowQuality) {
+    light = new THREE.PointLight(lightHex, 0, 7.5, 1.6);
+    light.position.set(0, spec.baseY, 0.2);
+    root.add(light);
+  }
+
+  let curFlipX = 0;
+  let curFacingSign = 1;
+  const _worldUp = new THREE.Vector3(0, 1, 0);
+  const _toCam = new THREE.Vector3();
+  const _right = new THREE.Vector3();
+  const _up = new THREE.Vector3();
+  const _toVic = new THREE.Vector3();
+  const _mat4 = new THREE.Matrix4();
+
+  const updateFacing = (camera, originPos, victimPos) => {
+    if (!camera) return;
+    _toCam.subVectors(camera.position, originPos);
+    // Keep spirit cleanly upright with gentle pitch tilt toward camera
+    _toCam.y *= 0.24;
+    if (_toCam.lengthSq() < 0.001) _toCam.set(0, 0, 1);
+    _toCam.normalize();
+    _right.crossVectors(_worldUp, _toCam).normalize();
+    _up.crossVectors(_toCam, _right).normalize();
+    _mat4.makeBasis(_right, _up, _toCam);
+    billPivot.quaternion.setFromRotationMatrix(_mat4);
+
+    if (victimPos) {
+      _toVic.subVectors(victimPos, originPos).setY(0);
+      curFacingSign = _toVic.dot(_right) >= 0 ? 1 : -1;
+      curFlipX = curFacingSign < 0 ? 1 : 0;
+    }
+  };
+
+  const getUvWorld = (u, v, out = new THREE.Vector3()) => {
+    const ux = curFlipX > 0.5 ? (1 - u) : u;
+    const lx = (ux - 0.5) * spec.size;
+    const ly = (v - 0.5) * spec.size;
+    planeGroup.updateWorldMatrix(true, false);
+    return out.set(lx, ly, 0.05).applyMatrix4(planeGroup.matrixWorld);
+  };
+
+  return {
+    group: root,
+    setPose({
+      camera,
+      originPos,
+      victimPos,
+      rise = 1,
+      reveal = 1.15,
+      recoil = 0,
+      tilt = 0,
+      scale = 1,
+      yOffset = 0,
+      glint = 0,
+      time = 0,
+      opacity = 1,
+    } = {}) {
+      if (originPos) root.position.copy(originPos);
+      updateFacing(camera, root.position, victimPos);
+
+      // Center character body cleanly over the chess piece (accounting for outstretched weapon to the right!)
+      const shiftX = (0.5 - spec.anchorX) * spec.size * curFacingSign;
+      planeGroup.position.set(
+        shiftX - curFacingSign * recoil * 0.16,
+        spec.baseY * (0.68 + 0.32 * rise) + yOffset,
+        0
+      );
+      planeGroup.rotation.z = curFacingSign * (tilt + recoil * 0.09);
+      planeGroup.scale.setScalar(scale * (0.86 + 0.14 * rise));
+
+      const a = Math.max(0, Math.min(1, opacity));
+      for (const m of [backMat, frontMat, echoMat]) {
+        if (!m) continue;
+        m.uniforms.uTime.value = time;
+        m.uniforms.uOpacity.value = m === echoMat ? a * 0.28 : a;
+        m.uniforms.uFlipX.value = curFlipX;
+        m.uniforms.uReveal.value = reveal;
+      }
+
+      if (glintFlare && spec.glint) {
+        const gu = curFlipX > 0.5 ? (1 - spec.glint[0]) : spec.glint[0];
+        glintFlare.group.position.set((gu - 0.5) * spec.size, (spec.glint[1] - 0.5) * spec.size, 0.07);
+        glintFlare.mat.opacity = Math.max(0, Math.min(1, glint));
+        glintFlare.group.scale.setScalar(0.35 + glint * 1.25);
+        glintFlare.group.rotation.z = time * 4 + glint * 2.5;
+      }
+
+      if (light) light.intensity = a * 6.8;
+    },
+    getMuzzleWorld(out = new THREE.Vector3()) {
+      return getUvWorld(spec.muzzle[0], spec.muzzle[1], out);
+    },
+    dispose() {
+      // Dispose only temporary geometries & materials — keep cached textures in SPIRIT_TEX_CACHE!
+      planeGeo.dispose();
+      backMat.dispose();
+      frontMat.dispose();
+      if (echoMat) echoMat.dispose();
+      if (glintFlare) disposeGroup(glintFlare.group);
+    },
+  };
+}
+
+
