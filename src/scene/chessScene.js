@@ -998,7 +998,9 @@ export class ChessScene {
     const attH = PIECE_HEIGHTS[move.piece] || 1.2;
     const vicH = victim ? (PIECE_HEIGHTS[victim.userData.type] || 1.2) : attH;
     const camAttH = isWesternAttack
-      ? (pieceSpec.attackStyle === 'western_dynamite' ? Math.max(attH, 1.98) : Math.max(attH, 2.38))
+      ? (pieceSpec.attackStyle === 'western_dynamite' ? Math.max(attH, 1.98)
+        : pieceSpec.attackStyle === 'western_mustang' ? Math.max(attH, 2.6)
+        : Math.max(attH, 2.38))
       : attH;
 
     // Should we launch the dynamic orbiting cinematic camera? (Skipped for ultra-light Classic theme)
