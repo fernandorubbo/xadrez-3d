@@ -797,6 +797,214 @@ body.perf-low * {
   .theme-pill-text strong { font-size: 11.5px; }
   .status-pill { min-height: 30px; padding: 4px 9px; gap: 5px; font-size: 11.5px; }
   .advantage-badge { font-size: 10.5px; padding: 1px 5px; }
-  .hud-actions { gap: 4px; }
-  .hud-btn, .hud-btn.is-icon-only { padding: 7px 8px; }
+  .hud-actions { gap: 3.5px; }
+  .hud-btn, .hud-btn.is-icon-only { padding: 7px 7px; }
 }
+
+/* === Multiplayer Online (Família / WhatsApp) === */
+#btn-online { position: relative; }
+#btn-online.is-online-active {
+  border-color: rgba(82, 214, 138, 0.55);
+  background: rgba(24, 58, 40, 0.84);
+}
+.online-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #4ee38d;
+  box-shadow: 0 0 8px rgba(78, 227, 141, 0.9);
+  flex-shrink: 0;
+}
+.online-dot.is-waiting {
+  background: #f5c352;
+  box-shadow: 0 0 8px rgba(245, 195, 82, 0.85);
+}
+.online-dot.is-reconnecting {
+  background: #f08a4b;
+  box-shadow: 0 0 8px rgba(240, 138, 75, 0.85);
+}
+.online-drawer-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px 14px;
+  margin-top: 8px;
+  border-radius: 11px;
+  border: 1px solid rgba(82, 214, 138, 0.42);
+  background: rgba(28, 66, 44, 0.48);
+  color: var(--text);
+  font-weight: 600;
+  font-size: 13.5px;
+  cursor: pointer;
+}
+.online-drawer-btn:hover { background: rgba(34, 86, 56, 0.68); }
+
+.online-panel { display: flex; flex-direction: column; gap: 14px; }
+.online-field { display: flex; flex-direction: column; gap: 6px; }
+.online-field label { font-size: 12.5px; color: var(--muted); font-weight: 600; }
+.online-input {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text);
+  font-size: 15px;
+  outline: none;
+}
+.online-input:focus { border-color: var(--accent); background: rgba(255, 255, 255, 0.09); }
+.online-check-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 13.5px;
+  color: var(--text);
+  cursor: pointer;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border);
+}
+.online-check-row input { width: 17px; height: 17px; accent-color: var(--accent); flex-shrink: 0; }
+
+.online-invite-hero {
+  text-align: center;
+  padding: 16px 14px;
+  border-radius: 14px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0.02));
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+.online-invite-hero .invite-icon { font-size: 36px; line-height: 1; margin-bottom: 8px; }
+.online-invite-hero h3 { margin: 0 0 6px; font-size: 19px; color: var(--text); }
+.online-invite-hero p { margin: 0; font-size: 14px; color: var(--muted); line-height: 1.45; }
+
+.online-btn-big {
+  width: 100%;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: none;
+  font-size: 16px;
+  font-weight: 700;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.online-wa-btn {
+  background: linear-gradient(180deg, #2bd469, #1ea851);
+  color: #072212;
+  box-shadow: 0 6px 18px rgba(37, 211, 102, 0.28);
+}
+.online-wa-btn:hover { filter: brightness(1.06); }
+.online-join-btn {
+  background: linear-gradient(180deg, #32d672, #1ea851);
+  color: #062111;
+  box-shadow: 0 6px 20px rgba(46, 209, 107, 0.32);
+}
+.online-join-btn:hover { filter: brightness(1.06); }
+.online-join-btn:disabled, .online-wa-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+
+.online-link-box {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.online-link-box input {
+  flex: 1;
+  min-width: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
+  padding: 9px 10px;
+}
+
+.online-guide-box {
+  padding: 14px;
+  border-radius: 12px;
+  background: rgba(245, 195, 82, 0.11);
+  border: 1px solid rgba(245, 195, 82, 0.42);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.online-guide-box strong { font-size: 14.5px; color: #ffe299; }
+.online-guide-box ol {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--text);
+}
+
+.online-room-summary {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.online-seat-card {
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.online-seat-card.is-me { border-color: rgba(216, 169, 86, 0.55); background: rgba(216, 169, 86, 0.08); }
+.online-seat-card small { font-size: 11.5px; color: var(--muted); }
+.online-seat-card strong { font-size: 14.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.online-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.online-actions-row > button { flex: 1 1 130px; }
+
+.online-error {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(232, 86, 86, 0.14);
+  border: 1px solid rgba(232, 86, 86, 0.42);
+  color: #ffc5c5;
+  font-size: 13px;
+  line-height: 1.4;
+}
+.online-status-banner {
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: rgba(78, 227, 141, 0.11);
+  border: 1px solid rgba(78, 227, 141, 0.35);
+  color: #c8fbe0;
+  font-size: 13px;
+  text-align: center;
+}
+.online-status-banner.is-waiting {
+  background: rgba(245, 195, 82, 0.11);
+  border-color: rgba(245, 195, 82, 0.35);
+  color: #ffebb8;
+}
+.online-stats-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.online-stats-kpi {
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border);
+  text-align: center;
+}
+.online-stats-kpi span { display: block; font-size: 11.5px; color: var(--muted); }
+.online-stats-kpi strong { font-size: 18px; color: var(--text); }
+@media (max-width: 520px) {
+  .online-stats-kpis { grid-template-columns: repeat(2, 1fr); }
+}
+

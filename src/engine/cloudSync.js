@@ -45,7 +45,7 @@ export function encodeSyncPayload(state) {
   const savedGameUpdatedAt = Number(state?.savedGameUpdatedAt) || 0;
 
   let json = JSON.stringify({ stats, completedLessons, savedGame, savedGameUpdatedAt });
-  while (utf8ByteLength(json) > MAX_PAYLOAD_BYTES && stats.games.length > 0) {
+  while (utf8ByteLength(json) > MAX_PAYLOAD_BYTES && (stats.games.length > 0 || (stats.online?.games?.length || 0) > 0)) {
     stats = evictOldestGame(stats);
     json = JSON.stringify({ stats, completedLessons, savedGame, savedGameUpdatedAt });
   }

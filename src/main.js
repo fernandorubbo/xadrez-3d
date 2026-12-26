@@ -21,10 +21,21 @@ import {
   generateStatsTips,
   getDerivedMetrics,
   recordGame,
+  recordOnlineGame,
   sanitizeDeviceLabel,
+  sanitizePlayerName,
   sanitizeStats,
 } from './engine/stats.js';
 import { CloudSync, mergeCloudState } from './engine/cloudSync.js';
+import {
+  OnlineRoomClient,
+  buildRoomUrl,
+  buildWhatsAppShareUrl,
+  clearRoomIdFromUrl,
+  detectInAppBrowser,
+  getRoomIdFromUrl,
+  setRoomIdInUrl,
+} from './engine/onlineRoom.js';
 
 function escHtml(str) {
   return String(str ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -119,6 +130,7 @@ function sanitizePrefs(raw) {
     stats: sanitizeStats(s.stats),
     ownerUid: typeof s.ownerUid === 'string' && s.ownerUid.trim() ? s.ownerUid.trim().slice(0, 128) : null,
     ownerEmail: typeof s.ownerEmail === 'string' && s.ownerEmail.trim() ? s.ownerEmail.trim().slice(0, 160) : null,
+    playerName: typeof s.playerName === 'string' && s.playerName.trim() ? sanitizePlayerName(s.playerName, '') : '',
     deviceLabel: sanitizeDeviceLabel(s.deviceLabel) || detectDeviceLabel(),
     muted: Boolean(s.muted),
     masterVol: clamp01(s.masterVol, 0.72),
@@ -210,9 +222,26 @@ class XadrezApp {
 
     this.ai = new AIClient();
     this._resyncAfter = false;
+    this._onlineRound = 0;
+    this._onlineAppliedPly = 0;
+    this._onlineRoundRecorded = null;
+    this._onlinePendingRoom = null;
+    this._onlineInvite = null;
+    this._onlineError = '';
+    this._onlineBusy = false;
+    this._onlineUndoToastPly = -1;
+    this._onlineShowGuide = false;
+
     this.cloud = new CloudSync({
-      onStatusChange: () => this._renderSyncUI(),
+      onStatusChange: () => {
+        this._renderSyncUI();
+        if (this.dom?.modalOnline && !this.dom.modalOnline.hidden) this._renderOnlineModal();
+      },
       onSyncNeeded: (reason) => this._syncWithCloud(reason),
+    });
+    this.online = new OnlineRoomClient({
+      onRoomUpdate: (room, prev, myColor) => this._handleOnlineRoomUpdate(room, prev, myColor),
+      onStatusChange: () => this._syncOnlineButtons(),
     });
     this._cacheDom();
     this._applyThemeCSS();
@@ -246,6 +275,7 @@ class XadrezApp {
     this._renderGalleryModal();
     this._renderThemeOptionsUI();
     this._renderLessonsModal();
+    this._syncOnlineButtons();
 
     this.scene.setTheme(this.theme, this.chess.board());
     if (!this._restoreSavedGame()) {
@@ -260,6 +290,12 @@ class XadrezApp {
     // Quietly preload Firebase Auth + Firestore Lite on https:// so sign-in popup preserves the click gesture
     if (this.cloud.isAvailable()) {
       setTimeout(() => this.cloud.preload(), 1200);
+    }
+
+    // If opened from a WhatsApp room invite link (?sala=XXXX), open the invite screen immediately
+    const initialSala = getRoomIdFromUrl();
+    if (initialSala && this.online.isAvailable()) {
+      this._openInviteByRoomId(initialSala);
     }
 
     // Unlock audio on first user interaction
@@ -312,14 +348,19 @@ class XadrezApp {
     } catch {}
   }
 
+  get isOnline() {
+    return Boolean(this.online?.isActive);
+  }
+
   get playerColor() {
     if (this.activeLesson) return this.activeLesson.playerColor;
+    if (this.isOnline) return this.online.myColor;
     if (this.prefs.gameMode === 'ai-b') return 'b';
     return 'w';
   }
 
   get isVsAI() {
-    return !this.activeLesson && this.prefs.gameMode !== 'pvp';
+    return !this.activeLesson && !this.isOnline && this.prefs.gameMode !== 'pvp';
   }
 
   _cacheDom() {
@@ -342,6 +383,9 @@ class XadrezApp {
       btnLearn: $('btn-learn'),
       btnStats: $('btn-stats'),
       btnGallery: $('btn-gallery'),
+      btnOnline: $('btn-online'),
+      onlineDot: $('online-dot'),
+      btnDrawerOnline: $('btn-drawer-online'),
       btnMute: $('btn-mute'),
       iconSoundOn: $('icon-sound-on'),
       iconSoundOff: $('icon-sound-off'),
@@ -387,6 +431,9 @@ class XadrezApp {
       lessonsGrid: $('lessons-grid'),
       modalStats: $('modal-stats'),
       statsContent: $('stats-content'),
+      modalOnline: $('modal-online'),
+      onlineModalSub: $('online-modal-sub'),
+      onlineContent: $('online-content'),
       modalPromo: $('modal-promo'),
       promoGrid: $('promo-grid'),
       modalGameOver: $('modal-gameover'),
@@ -394,6 +441,7 @@ class XadrezApp {
       gameoverTitle: $('gameover-title'),
       gameoverDesc: $('gameover-desc'),
       btnGameOverNew: $('btn-gameover-new'),
+      btnGameOverLeave: $('btn-gameover-leave'),
       btnGameOverStats: $('btn-gameover-stats'),
     };
   }
@@ -419,6 +467,10 @@ class XadrezApp {
       this.openModal(this.dom.modalGallery);
     });
     this.dom.btnLearn.addEventListener('click', () => {
+      if (this.isOnline) {
+        if (!window.confirm('Sair da partida online atual para abrir as lições?')) return;
+        this._leaveOnlineRoom({ restoreSolo: false });
+      }
       this._renderLessonsModal();
       this.openModal(this.dom.modalLearn);
     });
@@ -427,6 +479,16 @@ class XadrezApp {
       this._renderStatsModal();
       this.openModal(this.dom.modalStats);
     });
+    const openOnlinePanel = () => {
+      if (this.cloud.isAvailable() && !this.cloud.ready) this.cloud.preload();
+      this.closeDrawer();
+      this._onlineError = '';
+      this._onlineShowGuide = false;
+      this._renderOnlineModal();
+      this.openModal(this.dom.modalOnline);
+    };
+    this.dom.btnOnline?.addEventListener('click', openOnlinePanel);
+    this.dom.btnDrawerOnline?.addEventListener('click', openOnlinePanel);
     this.dom.btnSettings.addEventListener('click', () => this.openDrawer());
     this.dom.drawerBackdrop.addEventListener('click', () => this.closeDrawer());
     document.querySelectorAll('[data-close-drawer]').forEach((b) => b.addEventListener('click', () => this.closeDrawer()));
@@ -445,14 +507,28 @@ class XadrezApp {
     });
 
     this.dom.btnNew.addEventListener('click', () => {
+      if (this.isOnline) {
+        this._onlineError = '';
+        this._renderOnlineModal();
+        this.openModal(this.dom.modalOnline);
+        return;
+      }
       const abandoned = this._recordAbandonmentIfNeeded();
       this.activeLesson = null;
       this.startNewGame({ animateCamera: true, forceSave: abandoned });
     });
     this.dom.btnGameOverNew.addEventListener('click', () => {
+      if (this.isOnline) {
+        this._requestOnlineRematch();
+        return;
+      }
       this.closeAllModals();
       this.activeLesson = null;
       this.startNewGame({ animateCamera: true });
+    });
+    this.dom.btnGameOverLeave?.addEventListener('click', () => {
+      this.closeAllModals();
+      this._leaveOnlineRoom({ restoreSolo: true });
     });
     this.dom.btnGameOverStats?.addEventListener('click', () => {
       this._renderStatsModal();
@@ -483,7 +559,12 @@ class XadrezApp {
     });
 
     this._bindSegmented(this.dom.segMode, (val) => {
-      if (val === this.prefs.gameMode && !this.activeLesson) return;
+      if (this.isOnline) {
+        if (!window.confirm('Sair da sala online para voltar ao modo local?')) return;
+        this._leaveOnlineRoom({ restoreSolo: false });
+      } else if (val === this.prefs.gameMode && !this.activeLesson) {
+        return;
+      }
       const abandoned = this._recordAbandonmentIfNeeded();
       this.prefs.gameMode = val;
       this.activeLesson = null;
@@ -619,14 +700,17 @@ class XadrezApp {
     this.dom.volAmbient.value = String(this.prefs.ambientVol);
     this._syncSoundIcon();
 
-    this.dom.groupDifficulty.hidden = this.prefs.gameMode === 'pvp';
+    this.dom.groupDifficulty.hidden = this.isOnline || this.prefs.gameMode === 'pvp';
     const cur = DIFFICULTY_LEVELS.find((d) => d.level === this.prefs.difficulty) || DIFFICULTY_LEVELS[1];
     this.dom.diffReadout.textContent = `Nível ${cur.level} · ${cur.name}`;
+    const opp = this.isOnline ? this.online.getOpponentInfo() : null;
     this.dom.levelChip.textContent = this.activeLesson
       ? `Lição ${this.activeLesson.title.split('.')[0]}/${LESSONS.length}`
-      : this.prefs.gameMode === 'pvp'
-        ? '2 Jogadores'
-        : `Nível ${cur.level} · ${cur.name}`;
+      : this.isOnline
+        ? (opp ? `Online · vs ${opp.name}` : 'Online · Aguardando')
+        : this.prefs.gameMode === 'pvp'
+          ? '2 Jogadores'
+          : `Nível ${cur.level} · ${cur.name}`;
 
     this.dom.difficultyList.innerHTML = '';
     for (const d of DIFFICULTY_LEVELS) {
@@ -764,7 +848,7 @@ class XadrezApp {
   }
 
   closeAllModals() {
-    [this.dom.modalThemes, this.dom.modalGallery, this.dom.modalLearn, this.dom.modalStats, this.dom.modalGameOver].forEach((m) => {
+    [this.dom.modalThemes, this.dom.modalGallery, this.dom.modalLearn, this.dom.modalStats, this.dom.modalOnline, this.dom.modalGameOver].forEach((m) => {
       if (m) m.hidden = true;
     });
   }
@@ -950,19 +1034,59 @@ class XadrezApp {
         <div class="device-stats-grid">${deviceRows}</div>
       </section>` : ''}
 
+      ${(() => {
+        const on = stats.online || { wins: 0, losses: 0, draws: 0, resigns: 0, games: [] };
+        const onTotal = on.wins + on.losses + on.draws + on.resigns;
+        if (onTotal === 0) return '';
+        const onRows = on.games.slice(0, 8).map((g) => {
+          const pillTxt = g.result === 'win'
+            ? 'Vitória'
+            : g.result === 'loss'
+              ? 'Derrota'
+              : g.result === 'resign'
+                ? 'Desistência'
+                : 'Empate';
+          const sideTxt = g.playerColor === 'w' ? 'Brancas' : 'Pretas';
+          const themeObj = THEMES.find((x) => x.id === g.themeId);
+          const themeTxt = themeObj ? ` · ${escHtml(themeObj.name)}` : '';
+          return `
+            <div class="history-row">
+              <span class="res-pill is-${escHtml(g.result)}">${pillTxt}</span>
+              <span><strong>vs ${escHtml(g.opponent)}</strong> · ${sideTxt} · ${reasonLabel[g.reason] || 'Fim'} · ${g.moves} lances${themeTxt}</span>
+              <span class="history-date">${fmtDate(g.ts)}</span>
+            </div>
+          `;
+        }).join('');
+        return `
+          <section class="stats-panel">
+            <div class="stats-panel-head">
+              <h3>Partidas Online (Família)</h3>
+              <small>Separado das estatísticas contra o computador · ${onTotal} ${onTotal === 1 ? 'partida' : 'partidas'}</small>
+            </div>
+            <div class="online-stats-kpis">
+              <div class="online-stats-kpi"><span>Vitórias</span><strong>${on.wins}</strong></div>
+              <div class="online-stats-kpi"><span>Derrotas</span><strong>${on.losses}</strong></div>
+              <div class="online-stats-kpi"><span>Empates</span><strong>${on.draws}</strong></div>
+              <div class="online-stats-kpi"><span>Desistências</span><strong>${on.resigns}</strong></div>
+            </div>
+            ${onRows ? `<div class="history-list">${onRows}</div>` : ''}
+          </section>
+        `;
+      })()}
+
       <section class="stats-panel">
         <h3>Dicas para evoluir</h3>
         <div class="stats-tips-grid">${tipsHtml}</div>
       </section>
 
       <section class="stats-panel">
-        <h3>Últimas partidas</h3>
+        <h3>Últimas partidas (contra o computador)</h3>
         ${recentHtml}
       </section>
 
       <div class="stats-footer">
-        <small>${t.pvpGames ? `Partidas em 2 Jogadores concluídas: ${t.pvpGames}` : 'Partidas contra o computador são salvas automaticamente.'}</small>
-        <button id="btn-stats-reset" class="btn-secondary" type="button" ${m.totalGames === 0 && t.pvpGames === 0 ? 'disabled' : ''}>Zerar estatísticas</button>
+        <small>${t.pvpGames ? `Partidas locais (2 Jogadores): ${t.pvpGames}` : 'Partidas contra o computador e online são salvas separadamente.'}</small>
+        <button id="btn-stats-reset" class="btn-secondary" type="button" ${m.totalGames === 0 && t.pvpGames === 0 && ((stats.online?.wins || 0) + (stats.online?.losses || 0) + (stats.online?.draws || 0) + (stats.online?.resigns || 0)) === 0 ? 'disabled' : ''}>Zerar estatísticas</button>
       </div>
     `;
 
@@ -1037,6 +1161,7 @@ class XadrezApp {
             ? lastError
             : 'Opcional: entre com sua conta Google para manter métricas, lições e a partida atual sincronizadas entre PC e celular. Tudo continua salvo no navegador mesmo sem entrar.';
       const noteTone = status === 'unauthorized' || status === 'error' ? 'is-warn' : '';
+      const inApp = detectInAppBrowser();
       slot.innerHTML = `
         <div class="sync-banner">
           <div class="sync-info">
@@ -1047,7 +1172,9 @@ class XadrezApp {
             <button id="btn-sync-in" class="btn-primary" type="button" ${status === 'signing-in' ? 'disabled' : ''}>Entrar com Google</button>
           </div>
         </div>
+        ${inApp.isInApp ? this._renderInAppGuideHtml('Para entrar com o Google') : ''}
       `;
+      this._bindCopyLinkInContainer(slot);
       // Call signIn() directly inside click handler (no await before it) so mobile browsers allow the popup
       slot.querySelector('#btn-sync-in')?.addEventListener('click', () => {
         this.cloud.signIn();
@@ -1122,7 +1249,7 @@ class XadrezApp {
       savePrefs(this.prefs);
 
       const nextPgn = this.prefs.savedGame?.pgn || null;
-      if (nextPgn !== prevLocalPgn && !this.busy && !this.aiThinking && !this.activeLesson) {
+      if (nextPgn !== prevLocalPgn && !this.busy && !this.aiThinking && !this.activeLesson && !this.isOnline) {
         if (this.prefs.savedGame) this._restoreSavedGame();
         else if (prevLocalPgn) this.startNewGame({ animateCamera: false, clearSaved: false });
       }
@@ -1288,7 +1415,7 @@ class XadrezApp {
   }
 
   _saveCurrentGame({ syncDelayMs = 3000 } = {}) {
-    if (this.activeLesson) return;
+    if (this.activeLesson || this.isOnline) return;
     if (this.chess.history().length === 0 || this.chess.isGameOver()) {
       if (this.prefs.savedGame) {
         this.prefs.savedGame = null;
@@ -1462,7 +1589,12 @@ class XadrezApp {
     this.sound.unlock();
     if (this.busy || this.aiThinking || this.pendingPromo) return;
     if (this.chess.isGameOver()) return;
-    if (this.isVsAI && this.chess.turn() !== this.playerColor) return;
+    if (this.isOnline) {
+      if (this.online.room?.status !== 'playing') return;
+      if (this.chess.turn() !== this.online.myColor) return;
+    } else if (this.isVsAI && this.chess.turn() !== this.playerColor) {
+      return;
+    }
     if (this.activeLesson && this.lessonSolved) return;
 
     const turn = this.chess.turn();
@@ -1533,9 +1665,22 @@ class XadrezApp {
     });
   }
 
-  async _executeMove(moveInput, isHuman) {
+  _buildOnlineGameResult(lastMove) {
+    if (!this.chess.isGameOver()) return null;
+    if (this.chess.isCheckmate()) return { winner: lastMove.color, reason: 'checkmate' };
+    if (this.chess.isStalemate()) return { winner: 'draw', reason: 'stalemate' };
+    if (this.chess.isInsufficientMaterial()) return { winner: 'draw', reason: 'insufficient' };
+    if (this.chess.isThreefoldRepetition()) return { winner: 'draw', reason: 'repetition' };
+    if (typeof this.chess.isDrawByFiftyMoves === 'function' && this.chess.isDrawByFiftyMoves()) {
+      return { winner: 'draw', reason: 'fifty' };
+    }
+    return { winner: 'draw', reason: 'draw' };
+  }
+
+  async _executeMove(moveInput, isHuman, { fromRemote = false } = {}) {
     const token = this._gameToken;
     const fenBefore = this.chess.fen();
+    const expectedPly = this.chess.history().length;
     let move = null;
     try {
       move = this.chess.move(moveInput);
@@ -1565,6 +1710,39 @@ class XadrezApp {
         });
         return;
       }
+    }
+
+    // Online local move: commit transactionally BEFORE playing animation so both boards stay authoritative!
+    let onlineCommittedRoom = null;
+    if (this.isOnline && !fromRemote) {
+      this.busy = true;
+      this._updateHUD();
+      try {
+        const gameResult = this._buildOnlineGameResult(move);
+        this._onlineAppliedPly = expectedPly + 1;
+        onlineCommittedRoom = await this.online.submitMove({
+          expectedPly,
+          expectedRound: this._onlineRound || this.online.room?.matchRound || 1,
+          nextPgn: this.chess.pgn(),
+          nextTurn: this.chess.turn(),
+          lastMove: move,
+          gameResult,
+        });
+      } catch (err) {
+        this.chess.undo();
+        this._onlineAppliedPly = expectedPly;
+        this.busy = false;
+        this.scene.syncBoard(this.chess.board());
+        this._updateHUD();
+        this.sound.playIllegal();
+        const msg = err?.code === 'stale-turn'
+          ? 'A posição foi atualizada. Tente novamente na sua vez.'
+          : 'Não foi possível enviar o lance (verifique a internet) e tente novamente.';
+        this._showCoach({ tag: 'Sala Online', variant: 'warning', title: 'Lance não enviado', lines: [msg] });
+        return false;
+      }
+    } else if (this.isOnline && fromRemote) {
+      this._onlineAppliedPly = expectedPly + 1;
     }
 
     this.uciHistory.push(move.from + move.to + (move.promotion || ''));
@@ -1624,6 +1802,23 @@ class XadrezApp {
         actions,
       });
       return;
+    }
+
+    // Online mode post-move handling (never run AI or solo game-over recording)
+    if (this.isOnline) {
+      if (this.chess.isGameOver()) {
+        const roomSnap = onlineCommittedRoom || this.online.room;
+        if (roomSnap) {
+          this._recordOnlineMatchResult(roomSnap, this.online.myColor);
+          this._showOnlineGameOver(roomSnap, this.online.myColor);
+        }
+      }
+      if (this._onlinePendingRoom) {
+        const queued = this._onlinePendingRoom;
+        this._onlinePendingRoom = null;
+        this._applyOnlineSnapshot(queued.room, queued.prev, queued.myColor);
+      }
+      return true;
     }
 
     // Check game over
@@ -1743,6 +1938,10 @@ class XadrezApp {
       this.startLesson(this.activeLesson);
       return;
     }
+    if (this.isOnline) {
+      this._requestOnlineUndo();
+      return;
+    }
     if (this.isVsAI && !this._hasHumanMovedInCurrentGame()) return;
     if (this.chess.history().length === 0) return;
 
@@ -1791,7 +1990,12 @@ class XadrezApp {
 
   async requestHint() {
     if (this.busy || this.aiThinking || this.chess.isGameOver()) return;
-    if (!this.activeLesson && this.prefs.coachMode === 'off') return;
+    if (this.isOnline) {
+      if (!this.online.room?.allowHints) return;
+      if (this.online.room?.status !== 'playing' || this.chess.turn() !== this.online.myColor) return;
+    } else if (!this.activeLesson && this.prefs.coachMode === 'off') {
+      return;
+    }
     if (this.activeLesson) {
       this.scene.showHint(this.activeLesson.hintMove.from, this.activeLesson.hintMove.to);
       this._showCoach({
@@ -1912,12 +2116,31 @@ class XadrezApp {
   _updateHUD() {
     const turn = this.chess.turn();
     const inCheck = this.chess.inCheck();
-    const isOver = this.chess.isGameOver();
+    const isOnlineFinished = this.isOnline && this.online.room?.status === 'finished';
+    const isOver = this.chess.isGameOver() || isOnlineFinished;
     this.dom.statusDot.className = `status-dot ${turn === 'w' ? 'is-white' : 'is-black'}`;
     this.dom.statusPill.classList.toggle('is-check', inCheck && !isOver);
     this.dom.statusPill.classList.toggle('is-thinking', this.aiThinking);
 
-    if (isOver) {
+    if (this.isOnline) {
+      const room = this.online.room;
+      const opp = this.online.getOpponentInfo(room);
+      const oppName = opp?.name || 'Adversário';
+      if (room?.status === 'waiting') {
+        this.dom.statusText.textContent = 'Sala criada · Aguardando…';
+      } else if (room?.status === 'finished') {
+        const res = room.result;
+        if (!res || res.winner === 'draw') this.dom.statusText.textContent = 'Empate';
+        else if (res.winner === this.online.myColor) this.dom.statusText.textContent = 'Você venceu!';
+        else this.dom.statusText.textContent = `${oppName} venceu`;
+      } else if (this.online.status === 'reconnecting') {
+        this.dom.statusText.textContent = 'Reconectando…';
+      } else if (turn === this.online.myColor) {
+        this.dom.statusText.textContent = `${inCheck ? 'XEQUE! ' : ''}Sua vez · vs ${oppName}`;
+      } else {
+        this.dom.statusText.textContent = `Vez de ${oppName}…`;
+      }
+    } else if (isOver) {
       this.dom.statusText.textContent = this.chess.isCheckmate() ? 'Xeque-Mate!' : 'Empate';
     } else if (this.aiThinking) {
       this.dom.statusText.textContent = 'Computador pensando...';
@@ -1956,10 +2179,19 @@ class XadrezApp {
 
     const canUndo = this.activeLesson
       ? true
-      : (this.isVsAI ? this._hasHumanMovedInCurrentGame() : this.chess.history().length > 0);
+      : this.isOnline
+        ? (this.online.room?.status === 'playing' && this.chess.history().length > 0 && !this.online.room?.undoRequest)
+        : (this.isVsAI ? this._hasHumanMovedInCurrentGame() : this.chess.history().length > 0);
     this.dom.btnUndo.disabled = this.busy || !canUndo;
-    this.dom.btnHint.hidden = !this.activeLesson && this.prefs.coachMode === 'off';
-    this.dom.btnHint.disabled = this.busy || this.aiThinking || isOver;
+
+    if (this.isOnline) {
+      const allowHints = Boolean(this.online.room?.allowHints);
+      this.dom.btnHint.hidden = !allowHints;
+      this.dom.btnHint.disabled = this.busy || isOver || this.online.room?.status !== 'playing' || turn !== this.online.myColor;
+    } else {
+      this.dom.btnHint.hidden = !this.activeLesson && this.prefs.coachMode === 'off';
+      this.dom.btnHint.disabled = this.busy || this.aiThinking || isOver;
+    }
   }
 
   _handleGameOver(lastMove) {
@@ -2034,8 +2266,761 @@ class XadrezApp {
     this.dom.gameoverBadge.textContent = badge;
     this.dom.gameoverTitle.textContent = title;
     this.dom.gameoverDesc.textContent = desc;
+    this.dom.btnGameOverNew.textContent = 'Jogar Novamente';
+    this.dom.btnGameOverNew.disabled = false;
+    if (this.dom.btnGameOverLeave) this.dom.btnGameOverLeave.hidden = true;
     this.openModal(this.dom.modalGameOver);
+  }
+
+  /* =========================================================================
+   *  ONLINE MULTIPLAYER (Família / WhatsApp — Firestore Realtime)
+   * ========================================================================= */
+
+  _syncOnlineButtons() {
+    const avail = this.online.isAvailable();
+    if (this.dom.btnOnline) {
+      this.dom.btnOnline.hidden = !avail;
+      this.dom.btnOnline.classList.toggle('is-online-active', this.isOnline);
+    }
+    if (this.dom.btnDrawerOnline) {
+      this.dom.btnDrawerOnline.hidden = !avail;
+      this.dom.btnDrawerOnline.textContent = this.isOnline
+        ? '🌐 Sala Online ativa (ver opções)'
+        : '🌐 Jogar Online à Distância (WhatsApp)';
+    }
+    if (this.dom.onlineDot) {
+      this.dom.onlineDot.hidden = !this.isOnline;
+      this.dom.onlineDot.classList.toggle('is-waiting', this.online.status === 'waiting');
+      this.dom.onlineDot.classList.toggle('is-reconnecting', this.online.status === 'reconnecting' || this.online.status === 'error');
+    }
+    if (this.isOnline) {
+      this._renderSettingsUI();
+      this._updateHUD();
+    }
+  }
+
+  _defaultPlayerName() {
+    if (this.prefs.playerName) return this.prefs.playerName;
+    if (this.cloud.user?.displayName) return sanitizePlayerName(this.cloud.user.displayName.split(' ')[0], '');
+    return '';
+  }
+
+  _renderInAppGuideHtml(headline = 'Para abrir no navegador normal') {
+    const info = detectInAppBrowser();
+    const steps = info.os === 'ios'
+      ? `
+        <li>Toque no ícone de <strong>bússola (Safari)</strong> no canto inferior direito da tela.</li>
+        <li>No Safari, toque em <strong>Entrar com Google</strong> normalmente.</li>
+      `
+      : `
+        <li>Toque nos <strong>3 pontinhos (⋮)</strong> no canto superior direito da tela.</li>
+        <li>Escolha <strong>Abrir no Chrome</strong> (ou <em>Abrir no navegador</em>).</li>
+        <li>No Chrome, toque em <strong>Entrar com Google</strong> normalmente.</li>
+      `;
+    return `
+      <div class="online-guide-box">
+        <strong>📱 ${escHtml(headline)} (saindo do ${escHtml(info.appName || 'WhatsApp')})</strong>
+        <ol>${steps}</ol>
+        <button type="button" class="btn-secondary" data-copy-page-url>Copiar link desta página</button>
+      </div>
+    `;
+  }
+
+  _bindCopyLinkInContainer(container, urlOverride = '') {
+    container?.querySelectorAll('[data-copy-page-url]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const target = urlOverride || (typeof location !== 'undefined' ? location.href : '');
+        try {
+          if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(target);
+          btn.textContent = '✓ Link copiado!';
+          setTimeout(() => { btn.textContent = 'Copiar link desta página'; }, 2200);
+        } catch {
+          window.prompt('Copie o link abaixo:', target);
+        }
+      });
+    });
+  }
+
+  async _openInviteByRoomId(roomId) {
+    this._onlineError = '';
+    this._onlineInvite = { roomId, loading: true, room: null, myExistingColor: null };
+    this._renderOnlineModal();
+    this.openModal(this.dom.modalOnline);
+
+    try {
+      const info = await this.online.peekRoom(roomId);
+      if (info.myExistingColor) {
+        // Same device reopening its WhatsApp link -> rejoin immediately with zero friction!
+        this._onlineInvite = null;
+        await this._joinOnlineRoom(roomId, this._defaultPlayerName() || (info.myExistingColor === 'w' ? info.room.white?.name : info.room.black?.name) || 'Jogador');
+        return;
+      }
+      this._onlineInvite = { roomId, loading: false, room: info.room, myExistingColor: null };
+      this._renderOnlineModal();
+    } catch (err) {
+      this._onlineInvite = null;
+      this._onlineError = err?.message === 'room-not-found'
+        ? 'Essa sala não foi encontrada. Peça um novo link pelo WhatsApp.'
+        : 'Não foi possível abrir o convite agora. Verifique a internet e tente novamente.';
+      this._renderOnlineModal();
+    }
+  }
+
+  _renderOnlineModal() {
+    const el = this.dom.onlineContent;
+    if (!el) return;
+    const sub = this.dom.onlineModalSub;
+    const errHtml = this._onlineError ? `<div class="online-error">${escHtml(this._onlineError)}</div>` : '';
+
+    // 1. Invite landing card (Grandpa taps the WhatsApp link -> 1 giant green button, NO login!)
+    if (this._onlineInvite && !this.isOnline) {
+      const inv = this._onlineInvite;
+      if (sub) sub.textContent = 'Você recebeu um convite para jogar à distância — não precisa fazer login.';
+      if (inv.loading) {
+        el.innerHTML = `<div class="online-status-banner is-waiting">Carregando convite da sala…</div>`;
+        return;
+      }
+      const r = inv.room;
+      const hostSeat = r.white || r.black;
+      const hostName = hostSeat?.name || 'Alguém da família';
+      const themeObj = THEMES.find((x) => x.id === r.themeId);
+      const themeName = themeObj ? themeObj.name : 'Faroeste';
+      const isFull = Boolean(r.white && r.black);
+      const mySideTxt = !r.white ? 'Brancas' : 'Pretas';
+
+      if (isFull) {
+        el.innerHTML = `
+          ${errHtml}
+          <div class="online-invite-hero">
+            <div class="invite-icon">♟️</div>
+            <h3>Esta sala já está com 2 jogadores</h3>
+            <p>${escHtml(r.white.name)} (Brancas) vs ${escHtml(r.black.name)} (Pretas).</p>
+          </div>
+          <button id="btn-online-dismiss-invite" class="btn-secondary" type="button">Voltar ao tabuleiro</button>
+        `;
+        el.querySelector('#btn-online-dismiss-invite')?.addEventListener('click', () => {
+          this._onlineInvite = null;
+          clearRoomIdFromUrl();
+          this.closeAllModals();
+        });
+        return;
+      }
+
+      el.innerHTML = `
+        ${errHtml}
+        <div class="online-invite-hero">
+          <div class="invite-icon">♟️</div>
+          <h3>${escHtml(hostName)} te convidou para jogar!</h3>
+          <p>Tema: <strong>${escHtml(themeName)}</strong> · Você joga de <strong>${mySideTxt}</strong>${r.allowHints ? ' · Dicas liberadas' : ''}</p>
+        </div>
+        <div class="online-field">
+          <label for="online-guest-name">Seu nome (opcional)</label>
+          <input id="online-guest-name" class="online-input" type="text" maxlength="24" placeholder="Ex.: Vô, Pai, Maria…" value="${escHtml(this._defaultPlayerName())}" />
+        </div>
+        <button id="btn-online-join-now" class="online-btn-big online-join-btn" type="button" ${this._onlineBusy ? 'disabled' : ''}>
+          ${this._onlineBusy ? 'Entrando…' : '▶ Entrar na Partida'}
+        </button>
+        <button id="btn-online-cancel-invite" class="btn-secondary" type="button">Agora não</button>
+      `;
+
+      el.querySelector('#btn-online-join-now')?.addEventListener('click', () => {
+        this.sound.unlock();
+        const nameVal = el.querySelector('#online-guest-name')?.value || '';
+        this._joinOnlineRoom(inv.roomId, nameVal);
+      });
+      el.querySelector('#btn-online-cancel-invite')?.addEventListener('click', () => {
+        this._onlineInvite = null;
+        clearRoomIdFromUrl();
+        this.closeAllModals();
+      });
+      return;
+    }
+
+    // 2. Active room view (waiting for opponent, playing, or finished)
+    if (this.isOnline && this.online.room) {
+      const r = this.online.room;
+      const myColor = this.online.myColor;
+      const mySeat = this.online.getMyInfo(r, myColor);
+      const oppSeat = this.online.getOpponentInfo(r, myColor);
+      const roomUrl = buildRoomUrl(this.online.roomId);
+      const themeObj = THEMES.find((x) => x.id === this.theme.id);
+      const waUrl = buildWhatsAppShareUrl(roomUrl, mySeat?.name || 'Alguém', themeObj?.name || '');
+
+      if (sub) sub.textContent = `Sala ${this.online.roomId} · Rodada ${r.matchRound || 1}${r.allowHints ? ' · Dicas liberadas' : ''}`;
+
+      const banner = r.status === 'waiting'
+        ? `<div class="online-status-banner is-waiting">Aguardando seu adversário tocar no link do WhatsApp…</div>`
+        : r.status === 'finished'
+          ? `<div class="online-status-banner">Partida encerrada — você pode propor uma revanche na mesma sala!</div>`
+          : `<div class="online-status-banner">Partida em andamento · ${r.turn === myColor ? 'É a sua vez!' : `Vez de ${escHtml(oppSeat?.name || 'adversário')}`}</div>`;
+
+      const iRequestedRematch = Boolean(r.rematch?.[myColor]);
+      const oppRequestedRematch = Boolean(r.rematch?.[myColor === 'w' ? 'b' : 'w']);
+      const rematchLabel = iRequestedRematch
+        ? 'Aguardando revanche…'
+        : oppRequestedRematch
+          ? `Aceitar revanche de ${oppSeat?.name || 'adversário'}!`
+          : 'Jogar Revanche';
+
+      el.innerHTML = `
+        ${errHtml}
+        ${banner}
+        <div class="online-room-summary">
+          <div class="online-seat-card ${myColor === 'w' ? 'is-me' : ''}">
+            <small>♔ Brancas${myColor === 'w' ? ' (Você)' : ''}</small>
+            <strong>${escHtml(r.white?.name || 'Aguardando…')}</strong>
+          </div>
+          <div class="online-seat-card ${myColor === 'b' ? 'is-me' : ''}">
+            <small>♚ Pretas${myColor === 'b' ? ' (Você)' : ''}</small>
+            <strong>${escHtml(r.black?.name || 'Aguardando…')}</strong>
+          </div>
+        </div>
+        ${r.status === 'waiting' || !oppSeat ? `
+          <button id="btn-online-wa" class="online-btn-big online-wa-btn" type="button">
+            📲 Enviar link no WhatsApp
+          </button>
+          <div class="online-link-box">
+            <input type="text" class="online-input" readonly value="${escHtml(roomUrl)}" aria-label="Link da sala" />
+            <button id="btn-online-copy" class="btn-secondary" type="button">Copiar</button>
+          </div>
+        ` : `
+          <div class="online-link-box">
+            <input type="text" class="online-input" readonly value="${escHtml(roomUrl)}" aria-label="Link da sala" />
+            <button id="btn-online-copy" class="btn-secondary" type="button">Copiar link</button>
+          </div>
+        `}
+        <div class="online-actions-row">
+          ${r.status === 'playing' ? `<button id="btn-online-resign" class="btn-secondary" type="button">Desistir</button>` : ''}
+          ${r.status === 'finished' ? `<button id="btn-online-rematch" class="btn-primary" type="button" ${iRequestedRematch ? 'disabled' : ''}>${escHtml(rematchLabel)}</button>` : ''}
+          <button id="btn-online-leave" class="btn-secondary" type="button">Sair da Sala</button>
+        </div>
+      `;
+
+      el.querySelector('#btn-online-wa')?.addEventListener('click', async () => {
+        if (navigator.share) {
+          try {
+            await navigator.share({
+              title: 'Xadrez 3D — Convite de Partida',
+              text: `${mySeat?.name || 'Alguém'} te convidou para jogar Xadrez 3D!`,
+              url: roomUrl,
+            });
+            return;
+          } catch (err) {
+            if (err?.name === 'AbortError') return;
+          }
+        }
+        window.open(waUrl, '_blank', 'noopener,noreferrer');
+      });
+
+      el.querySelector('#btn-online-copy')?.addEventListener('click', async (ev) => {
+        const btn = ev.currentTarget;
+        try {
+          if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(roomUrl);
+          btn.textContent = '✓ Copiado!';
+          setTimeout(() => { btn.textContent = 'Copiar'; }, 2000);
+        } catch {
+          window.prompt('Copie o link da sala:', roomUrl);
+        }
+      });
+
+      el.querySelector('#btn-online-resign')?.addEventListener('click', () => this._resignOnlineRoom());
+      el.querySelector('#btn-online-rematch')?.addEventListener('click', () => this._requestOnlineRematch());
+      el.querySelector('#btn-online-leave')?.addEventListener('click', () => {
+        if (r.status === 'playing' && this.chess.history().length > 0) {
+          if (!window.confirm('A partida está em andamento. Deseja apenas sair da sala agora? (Você pode voltar pelo mesmo link depois.)')) return;
+        }
+        this.closeAllModals();
+        this._leaveOnlineRoom({ restoreSolo: true });
+      });
+      return;
+    }
+
+    // 3. Create / Join Lobby (not currently in a room)
+    if (sub) sub.textContent = 'Crie uma sala e envie o link no WhatsApp — quem recebe entra direto sem login.';
+    const needsAuthForCreate = !this.online._customAdapter && !this.cloud.user;
+    const inApp = detectInAppBrowser();
+    const showGuide = inApp.isInApp || this._onlineShowGuide;
+
+    const createBlock = needsAuthForCreate
+      ? `
+        <div class="online-invite-hero">
+          <div class="invite-icon">🔒</div>
+          <h3>Entre com o Google para criar uma sala</h3>
+          <p>Apenas quem <strong>cria</strong> a sala precisa estar logado (protege seu Firebase). Quem <strong>recebe o link</strong> no WhatsApp entra sem login!</p>
+        </div>
+        ${showGuide ? this._renderInAppGuideHtml('Para conseguir entrar com o Google') : ''}
+        <button id="btn-online-google-in" class="online-btn-big btn-primary" type="button" ${this.cloud.status === 'signing-in' ? 'disabled' : ''}>
+          ${this.cloud.status === 'signing-in' ? 'Abrindo login do Google…' : 'Entrar com Google'}
+        </button>
+      `
+      : `
+        <div class="online-field">
+          <label for="online-host-name">Seu nome na partida</label>
+          <input id="online-host-name" class="online-input" type="text" maxlength="24" placeholder="Ex.: Julia, Fernando, Vô…" value="${escHtml(this._defaultPlayerName())}" />
+        </div>
+        <div class="online-field">
+          <label>Escolha suas peças</label>
+          <div class="segmented" id="seg-online-color">
+            <button type="button" data-value="w" class="is-active">♔ Brancas</button>
+            <button type="button" data-value="b">♚ Pretas</button>
+            <button type="button" data-value="random">🎲 Aleatório</button>
+          </div>
+        </div>
+        <label class="online-check-row">
+          <input id="online-allow-hints" type="checkbox" />
+          <span>Permitir botão de <strong>Dica</strong> nesta partida (modo treino)</span>
+        </label>
+        <button id="btn-online-create" class="online-btn-big online-wa-btn" type="button" ${this._onlineBusy ? 'disabled' : ''}>
+          ${this._onlineBusy ? 'Criando sala…' : '🌐 Criar Sala e Gerar Link'}
+        </button>
+      `;
+
+    el.innerHTML = `
+      ${errHtml}
+      ${createBlock}
+      <div class="online-field" style="margin-top:4px;padding-top:12px;border-top:1px solid var(--border)">
+        <label for="online-join-code">Já recebeu um código de sala?</label>
+        <div class="online-link-box">
+          <input id="online-join-code" class="online-input" type="text" maxlength="12" placeholder="Ex.: K7M9P4X2" style="text-transform:uppercase" />
+          <button id="btn-online-join-code" class="btn-secondary" type="button">Entrar</button>
+        </div>
+      </div>
+    `;
+
+    this._bindCopyLinkInContainer(el);
+
+    el.querySelector('#btn-online-google-in')?.addEventListener('click', () => {
+      this.cloud.signIn().then((res) => {
+        if (res && !res.ok && !res.cancelled && !res.preparing) {
+          this._onlineShowGuide = true;
+          this._onlineError = res.error || 'O navegador bloqueou o login. Siga o passo a passo acima para abrir no Chrome ou Safari.';
+          this._renderOnlineModal();
+        }
+      });
+    });
+
+    let chosenColor = 'w';
+    const segColor = el.querySelector('#seg-online-color');
+    if (segColor) {
+      this._bindSegmented(segColor, (val) => { chosenColor = val; });
+    }
+
+    el.querySelector('#btn-online-create')?.addEventListener('click', () => {
+      const hostName = el.querySelector('#online-host-name')?.value || this._defaultPlayerName() || 'Jogador';
+      const allowHints = Boolean(el.querySelector('#online-allow-hints')?.checked);
+      this._createOnlineRoom({ hostName, hostColor: chosenColor, allowHints });
+    });
+
+    el.querySelector('#btn-online-join-code')?.addEventListener('click', () => {
+      const raw = el.querySelector('#online-join-code')?.value || '';
+      const code = raw.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+      if (code.length < 8) {
+        this._onlineError = 'Digite o código de 8 letras/números da sala (ou abra direto o link do WhatsApp).';
+        this._renderOnlineModal();
+        return;
+      }
+      this._openInviteByRoomId(code);
+    });
+  }
+
+  async _createOnlineRoom({ hostName, hostColor, allowHints }) {
+    if (this._onlineBusy) return;
+    this._onlineBusy = true;
+    this._onlineError = '';
+    const cleanName = sanitizePlayerName(hostName, 'Jogador');
+    this.prefs.playerName = cleanName;
+    savePrefs(this.prefs);
+    this._renderOnlineModal();
+
+    try {
+      const res = await this.online.createRoom({
+        hostName: cleanName,
+        hostColor,
+        themeId: this.theme?.id || DEFAULT_THEME_ID,
+        allowHints,
+      });
+      this._onlineBusy = false;
+      setRoomIdInUrl(res.roomId);
+      this._startOnlineSession(res.room, res.myColor, { applyRoomTheme: false });
+      this._renderOnlineModal();
+    } catch (err) {
+      this._onlineBusy = false;
+      this._onlineError = err?.code === 'permission-denied'
+        ? 'Permissão negada no Firebase. Confirme que seu e-mail está autorizado e que as novas regras do Firestore (rooms) foram publicadas.'
+        : 'Não foi possível criar a sala agora. Verifique sua conexão e tente novamente.';
+      this._renderOnlineModal();
+    }
+  }
+
+  async _joinOnlineRoom(roomId, guestName) {
+    if (this._onlineBusy) return;
+    this._onlineBusy = true;
+    this._onlineError = '';
+    const cleanName = sanitizePlayerName(guestName, 'Convidado');
+    if (guestName && guestName.trim()) {
+      this.prefs.playerName = cleanName;
+      savePrefs(this.prefs);
+    }
+    this._renderOnlineModal();
+
+    try {
+      const res = await this.online.joinRoom(roomId, { guestName: cleanName });
+      this._onlineBusy = false;
+      this._onlineInvite = null;
+      setRoomIdInUrl(res.roomId);
+      this._startOnlineSession(res.room, res.myColor, { applyRoomTheme: !res.reconnected });
+      this.closeAllModals();
+      const opp = this.online.getOpponentInfo(res.room, res.myColor);
+      if (res.room.status === 'playing') {
+        this._showCoach({
+          tag: 'Partida Online',
+          variant: 'success',
+          title: `Conectado contra ${opp?.name || 'adversário'}!`,
+          lines: [
+            `Você joga de ${res.myColor === 'w' ? 'Brancas' : 'Pretas'}. ${res.room.turn === res.myColor ? 'É a sua vez!' : `Aguardando ${opp?.name || 'adversário'} jogar…`}`,
+          ],
+        });
+      }
+    } catch (err) {
+      this._onlineBusy = false;
+      this._onlineError = err?.code === 'room-full'
+        ? 'Esta sala já está cheia com 2 jogadores.'
+        : err?.code === 'room-not-found'
+          ? 'Sala não encontrada. Peça um novo link pelo WhatsApp.'
+          : err?.code === 'permission-denied'
+            ? 'As regras de sala online ainda não foram publicadas no console do Firebase.'
+            : 'Não foi possível entrar na sala agora. Tente novamente.';
+      this._renderOnlineModal();
+    }
+  }
+
+  _startOnlineSession(room, myColor, { applyRoomTheme = true } = {}) {
+    this._gameToken++;
+    this.ai.cancelAll();
+    this.awaitingCoachDecision = false;
+    this.aiThinking = false;
+    this.scene.setAIThinking(false);
+    this.busy = false;
+    this.activeLesson = null;
+    this.lessonSolved = false;
+    this.selectedSquare = null;
+    this.dom.coachCard.hidden = true;
+    this.scene.clearHint();
+    this.scene.effects.clearAll();
+
+    if (applyRoomTheme && room.themeId && room.themeId !== this.theme?.id && THEMES.some((t) => t.id === room.themeId)) {
+      this.switchTheme(room.themeId);
+    }
+
+    const tmp = new Chess();
+    if (room.pgn) {
+      try { tmp.loadPgn(room.pgn); } catch {}
+    }
+    this.chess = tmp;
+    const hist = tmp.history({ verbose: true });
+    this.uciHistory = hist.map((m) => m.from + m.to + (m.promotion || ''));
+    this._onlineRound = room.matchRound || 1;
+    this._onlineAppliedPly = hist.length;
+    this._onlineRoundRecorded = null;
+    this._onlinePendingRoom = null;
+    this._onlineUndoToastPly = -1;
+    this.matchStats = this._newMatchStats();
+
+    this.scene.syncBoard(this.chess.board());
+    this.scene.setSelection(null, []);
+    this.scene.setOrientation(myColor, true);
+    this._syncMarkers(hist[hist.length - 1] || null);
+    this._syncOnlineButtons();
+    this._renderSettingsUI();
+    this._updateHUD();
+
+    if (room.status === 'finished' && room.result) {
+      this._recordOnlineMatchResult(room, myColor);
+      this._showOnlineGameOver(room, myColor);
+    }
+  }
+
+  _handleOnlineRoomUpdate(room, prevRoom, myColor) {
+    if (!this.isOnline) return;
+    if (this.busy) {
+      this._onlinePendingRoom = { room, prev: prevRoom, myColor };
+      return;
+    }
+    this._applyOnlineSnapshot(room, prevRoom, myColor);
+  }
+
+  async _applyOnlineSnapshot(room, prevRoom, myColor) {
+    if (!this.isOnline || !room) return;
+
+    // 1. Rematch started a new round (colors swapped automatically!)
+    if ((room.matchRound || 1) !== this._onlineRound) {
+      this.closeAllModals();
+      this._startOnlineSession(room, myColor, { applyRoomTheme: false });
+      const opp = this.online.getOpponentInfo(room, myColor);
+      this._showCoach({
+        tag: `Revanche · Rodada ${room.matchRound}`,
+        variant: 'success',
+        title: `Você agora joga de ${myColor === 'w' ? 'Brancas' : 'Pretas'}!`,
+        lines: [room.turn === myColor ? 'É a sua vez de começar!' : `Aguardando ${opp?.name || 'adversário'} fazer o primeiro lance…`],
+      });
+      return;
+    }
+
+    // 2. Guest just joined our waiting room!
+    if (prevRoom?.status === 'waiting' && room.status === 'playing') {
+      if (!this.dom.modalOnline.hidden) this.closeAllModals();
+      this.sound.playSelect(myColor);
+      const opp = this.online.getOpponentInfo(room, myColor);
+      this._showCoach({
+        tag: 'Partida Online',
+        variant: 'success',
+        title: `${opp?.name || 'Adversário'} entrou na sala!`,
+        lines: [room.turn === myColor ? 'Sua vez de jogar.' : `Vez de ${opp?.name || 'adversário'}.`],
+      });
+    }
+
+    // 3. Remote move(s) arrived!
+    const remotePly = Number(room.ply) || 0;
+    if (remotePly === this._onlineAppliedPly + 1 && room.lastMove) {
+      await this._executeMove(
+        { from: room.lastMove.from, to: room.lastMove.to, promotion: room.lastMove.promotion || undefined },
+        false,
+        { fromRemote: true }
+      );
+    } else if (remotePly !== this._onlineAppliedPly) {
+      // Multi-move catch-up (e.g. after screen unlock) OR agreed undo rollback!
+      const wasUndo = remotePly < this._onlineAppliedPly;
+      const tmp = new Chess();
+      if (room.pgn) {
+        try { tmp.loadPgn(room.pgn); } catch {}
+      }
+      this.chess = tmp;
+      const hist = tmp.history({ verbose: true });
+      this.uciHistory = hist.map((m) => m.from + m.to + (m.promotion || ''));
+      this._onlineAppliedPly = hist.length;
+      this.selectedSquare = null;
+      this.scene.setSelection(null, []);
+      this.scene.clearHint();
+      this.scene.syncBoard(this.chess.board());
+      this._syncMarkers(hist[hist.length - 1] || null);
+      if (wasUndo) {
+        this._onlineUndoToastPly = -1;
+        this._showCoach({
+          tag: 'Desfazer aceito',
+          variant: 'success',
+          title: 'Último lance desfeito!',
+          lines: [this.chess.turn() === myColor ? 'Agora é a sua vez.' : 'Vez do adversário.'],
+        });
+      }
+    }
+
+    // 4. Undo request prompt
+    if (room.undoRequest && room.status === 'playing') {
+      if (room.undoRequest.by !== myColor && this._onlineUndoToastPly !== room.undoRequest.atPly) {
+        this._onlineUndoToastPly = room.undoRequest.atPly;
+        this._showOnlineUndoPrompt(room, myColor);
+      }
+    } else {
+      this._onlineUndoToastPly = -1;
+    }
+
+    // 5. Finished (e.g. resignation or remote checkmate) or rematch status updated
+    if (room.status === 'finished' && room.result) {
+      this._recordOnlineMatchResult(room, myColor);
+      if (this.dom.modalGameOver.hidden || prevRoom?.status !== 'finished') {
+        this._showOnlineGameOver(room, myColor);
+      } else {
+        this._updateOnlineGameOverButtons(room, myColor);
+      }
+    }
+
+    if (!this.dom.modalOnline.hidden) this._renderOnlineModal();
+    this._syncOnlineButtons();
+    this._renderSettingsUI();
+    this._updateHUD();
+  }
+
+  async _requestOnlineUndo() {
+    if (!this.isOnline || !this.online.room) return;
+    const ply = this.chess.history().length;
+    if (ply <= 0 || this.online.room.status !== 'playing') return;
+    const opp = this.online.getOpponentInfo();
+    try {
+      await this.online.requestUndo({ atPly: ply, expectedRound: this._onlineRound });
+      this._showCoach({
+        tag: 'Pedido enviado',
+        title: 'Pedido para desfazer enviado',
+        lines: [`Aguardando ${opp?.name || 'adversário'} aceitar ou recusar…`],
+      });
+      this._updateHUD();
+    } catch (err) {
+      console.error('Online undo request failed:', err);
+    }
+  }
+
+  _showOnlineUndoPrompt(room, myColor) {
+    const opp = this.online.getOpponentInfo(room, myColor);
+    this._showCoach({
+      tag: 'Pedido de Desfazer',
+      variant: 'warning',
+      title: `${opp?.name || 'Adversário'} quer desfazer o último lance`,
+      lines: ['Se você aceitar, os dois tabuleiros voltam 1 lance juntos.'],
+      actions: [
+        { label: 'Aceitar', primary: true, onClick: () => this._respondOnlineUndo(true) },
+        { label: 'Recusar', onClick: () => this._respondOnlineUndo(false) },
+      ],
+    });
+  }
+
+  async _respondOnlineUndo(accept) {
+    if (!this.isOnline || !this.online.room) return;
+    this.dom.coachCard.hidden = true;
+    try {
+      if (!accept) {
+        await this.online.respondUndo({ accept: false, expectedRound: this._onlineRound });
+        return;
+      }
+      const tmp = new Chess();
+      if (this.online.room.pgn) tmp.loadPgn(this.online.room.pgn);
+      const undone = tmp.undo();
+      if (!undone) {
+        await this.online.respondUndo({ accept: false, expectedRound: this._onlineRound });
+        return;
+      }
+      const hist = tmp.history({ verbose: true });
+      const prev = hist[hist.length - 1] || null;
+      await this.online.respondUndo({
+        accept: true,
+        nextPgn: tmp.pgn(),
+        nextTurn: tmp.turn(),
+        nextPly: hist.length,
+        nextLastMove: prev ? { from: prev.from, to: prev.to, promotion: prev.promotion || null, san: prev.san, color: prev.color, ply: hist.length } : null,
+        expectedRound: this._onlineRound,
+      });
+    } catch (err) {
+      console.error('Online undo response failed:', err);
+    }
+  }
+
+  async _resignOnlineRoom() {
+    if (!this.isOnline || this.online.room?.status !== 'playing') return;
+    if (!window.confirm('Tem certeza que deseja desistir desta partida online?')) return;
+    this.closeAllModals();
+    try {
+      await this.online.resign({ expectedRound: this._onlineRound });
+    } catch (err) {
+      console.error('Online resign failed:', err);
+    }
+  }
+
+  async _requestOnlineRematch() {
+    if (!this.isOnline || this.online.room?.status !== 'finished') return;
+    this.dom.btnGameOverNew.disabled = true;
+    this.dom.btnGameOverNew.textContent = 'Aguardando revanche…';
+    try {
+      await this.online.requestRematch({ expectedRound: this._onlineRound });
+    } catch (err) {
+      console.error('Online rematch failed:', err);
+      this._updateOnlineGameOverButtons(this.online.room, this.online.myColor);
+    }
+  }
+
+  _recordOnlineMatchResult(room, myColor) {
+    const roundKey = `${this.online.roomId}-r${room.matchRound || 1}`;
+    if (this._onlineRoundRecorded === roundKey || !room.result) return;
+    this._onlineRoundRecorded = roundKey;
+
+    const opp = this.online.getOpponentInfo(room, myColor);
+    const res = room.result;
+    let myResult = 'draw';
+    if (res.winner === myColor) myResult = 'win';
+    else if (res.winner === 'draw') myResult = 'draw';
+    else if (res.reason === 'resign' && res.resignedBy === myColor) myResult = 'resign';
+    else myResult = 'loss';
+
+    this.prefs.stats = recordOnlineGame(this.prefs.stats, {
+      id: `online-${roundKey}`,
+      ts: Date.now(),
+      opponent: opp?.name || 'Adversário',
+      result: myResult,
+      reason: res.reason || 'draw',
+      playerColor: myColor,
+      moves: Math.ceil((Number(room.ply) || this.chess.history().length) / 2),
+      themeId: this.theme?.id || room.themeId || 'faroeste',
+      durationSec: this._getMatchElapsedSec(),
+    });
+    savePrefs(this.prefs);
+    if (this.cloud.user) this._syncWithCloud('immediate');
+  }
+
+  _updateOnlineGameOverButtons(room, myColor) {
+    const opp = this.online.getOpponentInfo(room, myColor);
+    const iAsked = Boolean(room?.rematch?.[myColor]);
+    const oppAsked = Boolean(room?.rematch?.[myColor === 'w' ? 'b' : 'w']);
+    this.dom.btnGameOverNew.textContent = iAsked
+      ? `Aguardando ${opp?.name || 'adversário'}…`
+      : oppAsked
+        ? `Aceitar Revanche de ${opp?.name || 'adversário'}!`
+        : 'Jogar Revanche';
+    this.dom.btnGameOverNew.disabled = iAsked;
+    if (this.dom.btnGameOverLeave) this.dom.btnGameOverLeave.hidden = false;
+  }
+
+  _showOnlineGameOver(room, myColor) {
+    const opp = this.online.getOpponentInfo(room, myColor);
+    const oppName = opp?.name || 'Adversário';
+    const res = room.result || { winner: 'draw', reason: 'draw' };
+    let title = 'Empate';
+    let desc = 'A partida online terminou empatada.';
+    let badge = '½';
+    let soundType = 'draw';
+
+    if (res.winner === myColor) {
+      badge = myColor === 'w' ? '♔' : '♚';
+      soundType = 'win';
+      title = res.reason === 'resign' ? 'Vitória por Desistência!' : 'Vitória por Xeque-Mate!';
+      desc = res.reason === 'resign'
+        ? `${oppName} desistiu da partida. Que tal uma revanche trocando as cores?`
+        : `Parabéns! Você venceu ${oppName} com maestria.`;
+    } else if (res.winner && res.winner !== 'draw') {
+      badge = res.winner === 'w' ? '♔' : '♚';
+      soundType = 'loss';
+      title = res.reason === 'resign' ? 'Você desistiu' : `${oppName} venceu!`;
+      desc = res.reason === 'resign'
+        ? `Vitória registrada para ${oppName}. Quer jogar uma revanche?`
+        : `${oppName} aplicou xeque-mate desta vez. Que tal uma revanche?`;
+    }
+
+    this.sound.playGameOver(soundType);
+    this.dom.gameoverBadge.textContent = badge;
+    this.dom.gameoverTitle.textContent = title;
+    this.dom.gameoverDesc.textContent = desc;
+    this._updateOnlineGameOverButtons(room, myColor);
+    this.openModal(this.dom.modalGameOver);
+  }
+
+  _leaveOnlineRoom({ restoreSolo = true } = {}) {
+    this._onlineInvite = null;
+    this._onlinePendingRoom = null;
+    this._onlineRound = 0;
+    this._onlineAppliedPly = 0;
+    this._onlineRoundRecorded = null;
+    this._onlineUndoToastPly = -1;
+    this._onlineError = '';
+    this.online.leave();
+    clearRoomIdFromUrl();
+    this.dom.coachCard.hidden = true;
+    this._syncOnlineButtons();
+    if (restoreSolo) {
+      if (!this._restoreSavedGame()) {
+        this.startNewGame({ animateCamera: true, clearSaved: false });
+      }
+    } else {
+      this._renderSettingsUI();
+      this._updateHUD();
+    }
   }
 }
 
 window.__xadrez = new XadrezApp();
+

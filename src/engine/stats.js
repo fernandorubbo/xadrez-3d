@@ -2,6 +2,7 @@ import { DIFFICULTY_LEVELS } from './aiClient.js';
 import { LESSONS } from './lessons.js';
 
 export const MAX_RECENT_GAMES = 150;
+export const MAX_ONLINE_GAMES = 30;
 
 function posInt(v, max = 1e7) {
   const n = Math.floor(Number(v));
@@ -16,6 +17,12 @@ function minPositive(a, b) {
 export function sanitizeDeviceLabel(raw) {
   if (typeof raw !== 'string') return '';
   return raw.trim().replace(/\s+/g, ' ').slice(0, 32);
+}
+
+export function sanitizePlayerName(raw, fallback = 'Jogador') {
+  if (typeof raw !== 'string') return fallback;
+  const cleaned = raw.trim().replace(/\s+/g, ' ').slice(0, 24);
+  return cleaned || fallback;
 }
 
 export function detectDeviceLabel(ua = (typeof navigator !== 'undefined' ? navigator.userAgent : '')) {
@@ -41,6 +48,83 @@ function emptyByLevel() {
     byLevel[d.level] = { wins: 0, losses: 0, draws: 0, resigns: 0, fastestWinMoves: null };
   }
   return byLevel;
+}
+
+function createEmptyOnline() {
+  return { wins: 0, losses: 0, draws: 0, resigns: 0, games: [] };
+}
+
+function sanitizeOnline(raw, resetAt = 0) {
+  const out = createEmptyOnline();
+  if (!raw || typeof raw !== 'object') return out;
+  const validResults = new Set(['win', 'loss', 'draw', 'resign']);
+  const validReasons = new Set(['checkmate', 'stalemate', 'repetition', 'insufficient', 'fifty', 'draw', 'resign']);
+  const seen = new Set();
+  const list = [];
+  if (Array.isArray(raw.games)) {
+    for (const g of raw.games.slice(0, MAX_ONLINE_GAMES * 2)) {
+      if (!g || typeof g !== 'object' || !validResults.has(g.result)) continue;
+      const ts = posInt(g.ts, 9e15) || Date.now();
+      if (resetAt > 0 && ts <= resetAt) continue;
+      const moves = posInt(g.moves, 999);
+      const id = typeof g.id === 'string' && g.id.trim()
+        ? g.id.trim().slice(0, 48)
+        : `online-${ts}-${moves}-${g.result}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      list.push({
+        id,
+        ts,
+        opponent: sanitizePlayerName(g.opponent, 'Adversário'),
+        result: g.result,
+        reason: validReasons.has(g.reason) ? g.reason : (g.result === 'resign' ? 'resign' : 'draw'),
+        playerColor: g.playerColor === 'b' ? 'b' : 'w',
+        moves,
+        themeId: typeof g.themeId === 'string' ? g.themeId.slice(0, 40) : 'faroeste',
+        durationSec: posInt(g.durationSec, 86400),
+      });
+    }
+  }
+  list.sort((a, b) => (b.ts - a.ts) || b.id.localeCompare(a.id));
+  const kept = list.slice(0, MAX_ONLINE_GAMES);
+  let w = 0, l = 0, d = 0, r = 0;
+  for (const g of list) {
+    if (g.result === 'win') w += 1;
+    else if (g.result === 'loss') l += 1;
+    else if (g.result === 'resign') r += 1;
+    else d += 1;
+  }
+  out.wins = Math.max(w, posInt(raw.wins));
+  out.losses = Math.max(l, posInt(raw.losses));
+  out.draws = Math.max(d, posInt(raw.draws));
+  out.resigns = Math.max(r, posInt(raw.resigns));
+  out.games = kept;
+  return out;
+}
+
+function mergeOnline(aRaw, bRaw, resetAt = 0) {
+  const a = sanitizeOnline(aRaw, resetAt);
+  const b = sanitizeOnline(bRaw, resetAt);
+  const map = new Map();
+  for (const g of [...a.games, ...b.games]) {
+    if (g.ts <= resetAt) continue;
+    if (!map.has(g.id)) map.set(g.id, g);
+  }
+  const merged = Array.from(map.values()).sort((x, y) => (y.ts - x.ts) || y.id.localeCompare(x.id));
+  let w = 0, l = 0, d = 0, r = 0;
+  for (const g of merged) {
+    if (g.result === 'win') w += 1;
+    else if (g.result === 'loss') l += 1;
+    else if (g.result === 'resign') r += 1;
+    else d += 1;
+  }
+  return {
+    wins: Math.max(w, a.wins, b.wins),
+    losses: Math.max(l, a.losses, b.losses),
+    draws: Math.max(d, a.draws, b.draws),
+    resigns: Math.max(r, a.resigns, b.resigns),
+    games: merged.slice(0, MAX_ONLINE_GAMES),
+  };
 }
 
 function emptyOverflow() {
@@ -162,10 +246,11 @@ export function createEmptyStats(resetAt = 0) {
     },
     byLevel: emptyByLevel(),
     games: [],
+    online: createEmptyOnline(),
   };
 }
 
-function recomputeStats(games, resetAt, pvpGames, overflow) {
+function recomputeStats(games, resetAt, pvpGames, overflow, online = null) {
   const sorted = [...games].sort((a, b) => (b.ts - a.ts) || b.id.localeCompare(a.id));
   let ov = sanitizeOverflow(overflow);
   while (sorted.length > MAX_RECENT_GAMES) {
@@ -176,6 +261,7 @@ function recomputeStats(games, resetAt, pvpGames, overflow) {
   const out = createEmptyStats(resetAt);
   out.overflow = ov;
   out.totals.pvpGames = posInt(pvpGames);
+  out.online = sanitizeOnline(online, resetAt);
   if (ov) {
     out.totals.wins = ov.wins;
     out.totals.losses = ov.losses;
@@ -230,12 +316,18 @@ function recomputeStats(games, resetAt, pvpGames, overflow) {
 
 export function evictOldestGame(stats) {
   const s = sanitizeStats(stats);
-  if (s.games.length === 0) return s;
-  const copy = s.games.slice();
-  const oldest = copy.pop();
-  const ov = foldGameIntoOverflow(s.overflow, oldest);
-  ov.bestStreak = Math.max(ov.bestStreak, s.totals.bestStreak);
-  return recomputeStats(copy, s.resetAt, s.totals.pvpGames, ov);
+  if (s.games.length > 0) {
+    const copy = s.games.slice();
+    const oldest = copy.pop();
+    const ov = foldGameIntoOverflow(s.overflow, oldest);
+    ov.bestStreak = Math.max(ov.bestStreak, s.totals.bestStreak);
+    return recomputeStats(copy, s.resetAt, s.totals.pvpGames, ov, s.online);
+  }
+  if (s.online && s.online.games.length > 0) {
+    const nextOnline = { ...s.online, games: s.online.games.slice(0, -1) };
+    return recomputeStats(s.games, s.resetAt, s.totals.pvpGames, s.overflow, nextOnline);
+  }
+  return s;
 }
 
 export function sanitizeStats(raw) {
@@ -282,7 +374,8 @@ export function sanitizeStats(raw) {
   }
 
   // Recompute deterministically from games + overflow; preserve legacy aggregate totals if games was truncated before overflow existed
-  const computed = recomputeStats(games, resetAt, posInt(t.pvpGames), overflow);
+  const online = sanitizeOnline(raw.online, resetAt);
+  const computed = recomputeStats(games, resetAt, posInt(t.pvpGames), overflow, online);
   const rawTotal = posInt(t.wins) + posInt(t.losses) + posInt(t.draws) + posInt(t.resigns);
   const compTotal = computed.totals.wins + computed.totals.losses + computed.totals.draws + computed.totals.resigns;
   if (!overflow && rawTotal > compTotal) {
@@ -323,7 +416,41 @@ export function recordGame(stats, entry) {
     device: sanitizeDeviceLabel(entry.device) || detectDeviceLabel(),
     durationSec: posInt(entry.durationSec, 86400),
   };
-  return recomputeStats([game, ...s.games], s.resetAt, s.totals.pvpGames, s.overflow);
+  return recomputeStats([game, ...s.games], s.resetAt, s.totals.pvpGames, s.overflow, s.online);
+}
+
+/**
+ * Records a completed online family match into the isolated `stats.online` bucket
+ * without altering solo AI win-rate, level progression, or streaks.
+ */
+export function recordOnlineGame(stats, entry) {
+  const s = sanitizeStats(stats);
+  const ts = posInt(entry.ts, 9e15) || Date.now();
+  const result = ['win', 'loss', 'draw', 'resign'].includes(entry.result) ? entry.result : 'draw';
+  const id = typeof entry.id === 'string' && entry.id.trim()
+    ? entry.id.trim().slice(0, 48)
+    : `online-${makeGameId(ts)}`;
+  if (s.online.games.some((g) => g.id === id)) return s;
+
+  const game = {
+    id,
+    ts,
+    opponent: sanitizePlayerName(entry.opponent, 'Adversário'),
+    result,
+    reason: entry.reason || (result === 'resign' ? 'resign' : 'draw'),
+    playerColor: entry.playerColor === 'b' ? 'b' : 'w',
+    moves: posInt(entry.moves, 999),
+    themeId: typeof entry.themeId === 'string' ? entry.themeId.slice(0, 40) : 'faroeste',
+    durationSec: posInt(entry.durationSec, 86400),
+  };
+  const nextOnline = {
+    wins: s.online.wins + (result === 'win' ? 1 : 0),
+    losses: s.online.losses + (result === 'loss' ? 1 : 0),
+    draws: s.online.draws + (result === 'draw' ? 1 : 0),
+    resigns: s.online.resigns + (result === 'resign' ? 1 : 0),
+    games: [game, ...s.online.games].slice(0, MAX_ONLINE_GAMES),
+  };
+  return recomputeStats(s.games, s.resetAt, s.totals.pvpGames, s.overflow, nextOnline);
 }
 
 /**
@@ -346,8 +473,9 @@ export function mergeStats(localRaw, remoteRaw) {
   const bKept = b.resetAt >= resetAt;
   const ov = mergeOverflow(aKept ? a.overflow : null, bKept ? b.overflow : null);
   const pvp = Math.max(aKept ? a.totals.pvpGames : 0, bKept ? b.totals.pvpGames : 0);
+  const online = mergeOnline(aKept ? a.online : null, bKept ? b.online : null, resetAt);
 
-  return recomputeStats(Array.from(map.values()), resetAt, pvp, ov);
+  return recomputeStats(Array.from(map.values()), resetAt, pvp, ov, online);
 }
 
 function extractPgnMoves(pgn) {

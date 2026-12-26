@@ -1,17 +1,22 @@
 // Copy this into Firebase Console -> Firestore Database -> Rules,
-// replace the placeholder Gmail addresses with the real authorized emails,
-// and click Publish. Do NOT commit personal email addresses to the public repo.
+// replace the placeholder Gmail addresses with the real authorized emails
+// (você, sua filha, seu pai), and click Publish.
+// Do NOT commit personal email addresses to the public repo.
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    function isAllowedUser(uid) {
+    function isAllowedEmail() {
       return request.auth != null
-        && request.auth.uid == uid
         && request.auth.token.email_verified == true
         && request.auth.token.email in [
           'SEU_EMAIL@gmail.com',
-          'EMAIL_DO_PAI@gmail.com'
+          'EMAIL_DO_PAI@gmail.com',
+          'EMAIL_DA_FILHA@gmail.com'
         ];
+    }
+
+    function isAllowedUser(uid) {
+      return isAllowedEmail() && request.auth.uid == uid;
     }
 
     function isValidSyncDoc() {
@@ -23,10 +28,49 @@ service cloud.firestore {
         && d.payload.toUtf8().size() <= 49152; // Hard 48 KiB UTF-8 ceiling per user
     }
 
-    // Only one fixed document path per user; no other files, collections, or uploads allowed.
+    function isValidRoomId(roomId) {
+      return roomId.matches('^[A-Z2-9]{8}$');
+    }
+
+    function isValidRoomData(d) {
+      return d.keys().hasOnly([
+          'schemaVersion', 'status', 'themeId', 'allowHints',
+          'hostColor', 'white', 'black', 'turn', 'ply', 'pgn',
+          'lastMove', 'undoRequest', 'result', 'rematch',
+          'matchRound', 'createdAt', 'updatedAt'
+        ])
+        && d.schemaVersion == 1
+        && d.status in ['waiting', 'playing', 'finished']
+        && d.themeId is string && d.themeId.size() <= 40
+        && d.allowHints is bool
+        && d.hostColor in ['w', 'b']
+        && d.turn in ['w', 'b']
+        && d.ply is int && d.ply >= 0 && d.ply <= 600
+        && d.pgn is string && d.pgn.toUtf8().size() <= 16384 // Hard 16 KiB ceiling per room
+        && d.matchRound is int && d.matchRound >= 1 && d.matchRound <= 200
+        && d.updatedAt == request.time;
+    }
+
+    // Personal cloud sync: strictly locked to each authorized family member's UID.
     match /users/{uid}/state/sync {
       allow get: if isAllowedUser(uid);
       allow create, update: if isAllowedUser(uid) && isValidSyncDoc();
+      allow list, delete: if false;
+    }
+
+    // Multiplayer rooms (hybrid security):
+    // - Only authorized family emails logged in via Google can CREATE rooms (zero external spam).
+    // - Anyone with the secret 8-char WhatsApp room link can GET and UPDATE that room without login.
+    // - Listing or deleting rooms is strictly forbidden.
+    match /rooms/{roomId} {
+      allow get: if isValidRoomId(roomId);
+      allow create: if isAllowedEmail()
+        && isValidRoomId(roomId)
+        && isValidRoomData(request.resource.data)
+        && request.resource.data.createdAt == request.time;
+      allow update: if isValidRoomId(roomId)
+        && isValidRoomData(request.resource.data)
+        && request.resource.data.createdAt == resource.data.createdAt;
       allow list, delete: if false;
     }
 
