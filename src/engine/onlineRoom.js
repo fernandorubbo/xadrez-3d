@@ -5,6 +5,23 @@ import { sanitizePlayerName } from './stats.js';
 const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const ROOM_ID_RE = /^[ABCDEFGHJKLMNPQRSTUVWXYZ2-9]{8}$/;
 const CLIENT_TOKEN_KEY = 'xadrez3d_online_token_v1';
+export const ROOM_TTL_DAYS = 7;
+export const ROOM_TTL_MS = ROOM_TTL_DAYS * 24 * 60 * 60 * 1000;
+
+export function getRoomUpdatedAtMs(room) {
+  const v = room?.updatedAt;
+  if (!v) return 0;
+  if (typeof v === 'number' && Number.isFinite(v)) return v;
+  if (typeof v.toMillis === 'function') return v.toMillis();
+  if (v instanceof Date) return v.getTime();
+  if (typeof v.seconds === 'number') return v.seconds * 1000 + Math.floor((v.nanoseconds || 0) / 1e6);
+  return 0;
+}
+
+export function isRoomExpired(room, nowMs = Date.now()) {
+  const updMs = getRoomUpdatedAtMs(room);
+  return updMs > 0 && (nowMs - updMs) >= ROOM_TTL_MS;
+}
 
 export function normalizeRoomId(raw) {
   if (typeof raw !== 'string') return '';
@@ -105,6 +122,7 @@ export function setRoomIdInUrl(roomId) {
 function classifyError(err) {
   const code = String(err?.code || err?.message || '').toLowerCase();
   if (code.includes('permission-denied') || code.includes('permission_denied')) return 'permission-denied';
+  if (code.includes('room-expired')) return 'room-expired';
   if (code.includes('room-not-found')) return 'room-not-found';
   if (code.includes('room-full')) return 'room-full';
   if (code.includes('stale-turn') || code.includes('not-your-turn')) return 'stale-turn';
@@ -180,11 +198,31 @@ class FirestoreRoomAdapter {
       const snap = await tx.get(ref);
       if (!snap.exists()) throw new Error('room-not-found');
       const cur = snap.data();
+      if (isRoomExpired(cur)) throw new Error('room-expired');
       const res = updater(cur);
       if (!res || !res.patch) return res?.result ?? cur;
       tx.update(ref, { ...res.patch, updatedAt: fs.serverTimestamp() });
       return res.result ?? { ...cur, ...res.patch };
     });
+  }
+
+  async deleteDoc(roomId) {
+    const { db, fs } = await this._ensure();
+    await this.ensureCallerUid();
+    await fs.deleteDoc(fs.doc(db, 'rooms', roomId));
+  }
+
+  async listDocs(maxRooms = 20) {
+    const { db, fs } = await this._ensure();
+    await this.ensureCallerUid();
+    const cap = Math.max(1, Math.min(30, Number(maxRooms) || 20));
+    const q = fs.query(
+      fs.collection(db, 'rooms'),
+      fs.orderBy('updatedAt', 'desc'),
+      fs.limit(cap)
+    );
+    const snap = await fs.getDocs(q);
+    return snap.docs.map((d) => ({ roomId: d.id, room: d.data() }));
   }
 
   async subscribe(roomId, onData, onError) {
@@ -277,6 +315,14 @@ export class OnlineRoomClient {
     await this._resolveCallerUid();
     const data = await this._adapter.getDocData(roomId);
     if (!data) throw new Error('room-not-found');
+    if (isRoomExpired(data)) {
+      if (typeof this._adapter.deleteDoc === 'function') {
+        try { await this._adapter.deleteDoc(roomId); } catch {}
+      }
+      const err = new Error('room-expired');
+      err.code = 'room-expired';
+      throw err;
+    }
     return { roomId, room: data, myExistingColor: this.getMySeat(data) };
   }
 
@@ -559,6 +605,35 @@ export class OnlineRoomClient {
       const patch = { rematch: nextRematch };
       return { patch, result: { ...cur, ...patch } };
     });
+  }
+
+  async listRooms(maxRooms = 20) {
+    if (typeof this._adapter.listDocs !== 'function') return [];
+    await this._resolveCallerUid();
+    const raw = await this._adapter.listDocs(maxRooms);
+    const active = [];
+    for (const item of raw) {
+      if (isRoomExpired(item.room)) {
+        // Silently sweep any >7d expired room encountered by an authorized family member!
+        if (typeof this._adapter.deleteDoc === 'function') {
+          this._adapter.deleteDoc(item.roomId).catch(() => {});
+        }
+      } else {
+        active.push(item);
+      }
+    }
+    return active;
+  }
+
+  async deleteRoom(rawRoomId) {
+    const roomId = normalizeRoomId(rawRoomId);
+    if (!roomId) throw new Error('room-not-found');
+    if (typeof this._adapter.deleteDoc !== 'function') throw new Error('unsupported');
+    await this._resolveCallerUid();
+    await this._adapter.deleteDoc(roomId);
+    if (this.roomId === roomId) {
+      this.leave();
+    }
   }
 
   leave() {

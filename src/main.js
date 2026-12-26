@@ -34,6 +34,7 @@ import {
   clearRoomIdFromUrl,
   detectInAppBrowser,
   getRoomIdFromUrl,
+  getRoomUpdatedAtMs,
   setRoomIdInUrl,
 } from './engine/onlineRoom.js';
 
@@ -484,6 +485,7 @@ class XadrezApp {
       this.closeDrawer();
       this._onlineError = '';
       this._onlineShowGuide = false;
+      this._openRoomsLoadedOnce = false;
       this._renderOnlineModal();
       this.openModal(this.dom.modalOnline);
     };
@@ -2359,9 +2361,16 @@ class XadrezApp {
       this._renderOnlineModal();
     } catch (err) {
       this._onlineInvite = null;
-      this._onlineError = err?.message === 'room-not-found'
-        ? 'Essa sala não foi encontrada. Peça um novo link pelo WhatsApp.'
-        : 'Não foi possível abrir o convite agora. Verifique a internet e tente novamente.';
+      const code = err?.code || err?.message || '';
+      if (code === 'room-expired') {
+        clearRoomIdFromUrl();
+        this._onlineError = 'Esta sala expirou (ficou mais de 7 dias sem jogadas) e foi excluída. Crie uma nova sala ou peça um novo link pelo WhatsApp.';
+      } else if (code === 'room-not-found') {
+        clearRoomIdFromUrl();
+        this._onlineError = 'Esta sala já foi excluída ou não existe mais. Crie uma nova sala ou peça um novo link pelo WhatsApp.';
+      } else {
+        this._onlineError = 'Não foi possível abrir o convite agora. Verifique a internet e tente novamente.';
+      }
       this._renderOnlineModal();
     }
   }
@@ -2493,6 +2502,7 @@ class XadrezApp {
           ${r.status === 'playing' ? `<button id="btn-online-resign" class="btn-secondary" type="button">Desistir</button>` : ''}
           ${r.status === 'finished' ? `<button id="btn-online-rematch" class="btn-primary" type="button" ${iRequestedRematch ? 'disabled' : ''}>${escHtml(rematchLabel)}</button>` : ''}
           <button id="btn-online-leave" class="btn-secondary" type="button">Sair da Sala</button>
+          ${(this.cloud.user || this.online._customAdapter) ? `<button id="btn-online-close-room" class="btn-secondary" type="button" title="Fechar e apagar esta sala">✕ Fechar sala</button>` : ''}
         </div>
       `;
 
@@ -2531,6 +2541,12 @@ class XadrezApp {
         }
         this.closeAllModals();
         this._leaveOnlineRoom({ restoreSolo: true });
+      });
+      el.querySelector('#btn-online-close-room')?.addEventListener('click', async () => {
+        if (!window.confirm(`Fechar e apagar permanentemente a sala ${this.online.roomId}?`)) return;
+        const targetId = this.online.roomId;
+        this.closeAllModals();
+        await this._deleteRoomById(targetId, { leaveAfter: true });
       });
       return;
     }
@@ -2575,9 +2591,12 @@ class XadrezApp {
         </button>
       `;
 
+    const openRoomsHtml = needsAuthForCreate ? '' : this._renderOpenRoomsSectionHtml();
+
     el.innerHTML = `
       ${errHtml}
       ${createBlock}
+      ${openRoomsHtml}
       <div class="online-field" style="margin-top:4px;padding-top:12px;border-top:1px solid var(--border)">
         <label for="online-join-code">Já recebeu um código de sala?</label>
         <div class="online-link-box">
@@ -2588,6 +2607,11 @@ class XadrezApp {
     `;
 
     this._bindCopyLinkInContainer(el);
+    this._bindOpenRoomsHandlers(el);
+
+    if (!needsAuthForCreate && !this._openRoomsLoadedOnce && !this._openRoomsLoading) {
+      this._refreshOpenRooms();
+    }
 
     el.querySelector('#btn-online-google-in')?.addEventListener('click', () => {
       this.cloud.signIn().then((res) => {
@@ -2621,6 +2645,121 @@ class XadrezApp {
       }
       this._openInviteByRoomId(code);
     });
+  }
+
+  _formatRelativeAgePt(tsMs) {
+    if (!tsMs) return '';
+    const diffSec = Math.max(0, Math.round((Date.now() - tsMs) / 1000));
+    if (diffSec < 60) return 'agora';
+    const m = Math.floor(diffSec / 60);
+    if (m < 60) return `há ${m} min`;
+    const h = Math.floor(m / 60);
+    if (h < 24) return `há ${h}h`;
+    const d = Math.floor(h / 24);
+    return `há ${d} ${d === 1 ? 'dia' : 'dias'}`;
+  }
+
+  _renderOpenRoomsSectionHtml() {
+    const list = Array.isArray(this._openRooms) ? this._openRooms : [];
+    let body = '';
+    if (this._openRoomsLoading) {
+      body = `<p class="setting-hint" style="margin:0">Buscando salas abertas…</p>`;
+    } else if (list.length === 0) {
+      body = `<p class="setting-hint" style="margin:0">Nenhuma sala aberta no momento (salas inativas expiram em 7 dias).</p>`;
+    } else {
+      body = `<div class="online-rooms-list">${list.map(({ roomId, room }) => {
+        const wName = room.white?.name || 'Aguardando…';
+        const bName = room.black?.name || 'Aguardando…';
+        const title = room.white && room.black
+          ? `${wName} vs ${bName}`
+          : `${room.white?.name || room.black?.name || 'Sala'} · aguardando`;
+        const themeObj = THEMES.find((x) => x.id === room.themeId);
+        const age = this._formatRelativeAgePt(getRoomUpdatedAtMs(room));
+        const statusTxt = room.status === 'finished'
+          ? 'Encerrada'
+          : room.status === 'playing'
+            ? `${room.ply || 0} lances`
+            : 'Sem adversário';
+        const subLine = [roomId, themeObj?.name || 'Faroeste', statusTxt, age].filter(Boolean).join(' · ');
+        return `
+          <div class="online-room-item">
+            <div class="online-room-meta">
+              <strong>${escHtml(title)}</strong>
+              <small>${escHtml(subLine)}</small>
+            </div>
+            <div class="online-room-btns">
+              <button type="button" class="online-room-open" data-open-room="${escHtml(roomId)}">Abrir</button>
+              <button type="button" class="online-room-del" data-del-room="${escHtml(roomId)}" title="Fechar e apagar sala" aria-label="Fechar sala ${escHtml(roomId)}">✕</button>
+            </div>
+          </div>
+        `;
+      }).join('')}</div>`;
+    }
+
+    return `
+      <div class="online-rooms-section">
+        <div class="online-rooms-head">
+          <strong>Salas abertas da família (${list.length})</strong>
+          <button id="btn-online-refresh-rooms" class="btn-secondary" type="button" style="padding:4px 9px;font-size:12px" ${this._openRoomsLoading ? 'disabled' : ''}>Atualizar</button>
+        </div>
+        ${body}
+      </div>
+    `;
+  }
+
+  _bindOpenRoomsHandlers(container) {
+    container.querySelector('#btn-online-refresh-rooms')?.addEventListener('click', () => {
+      this._refreshOpenRooms();
+    });
+    container.querySelectorAll('[data-open-room]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.openRoom;
+        if (id) this._openInviteByRoomId(id);
+      });
+    });
+    container.querySelectorAll('[data-del-room]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const id = btn.dataset.delRoom;
+        if (!id) return;
+        if (!window.confirm(`Fechar e apagar a sala ${id}?`)) return;
+        btn.disabled = true;
+        await this._deleteRoomById(id, { leaveAfter: false });
+      });
+    });
+  }
+
+  async _refreshOpenRooms() {
+    if (this._openRoomsLoading) return;
+    this._openRoomsLoading = true;
+    this._openRoomsLoadedOnce = true;
+    if (!this.dom.modalOnline.hidden && !this.isOnline && !this._onlineInvite) this._renderOnlineModal();
+    try {
+      this._openRooms = await this.online.listRooms(20);
+    } catch (err) {
+      console.error('Failed to list open rooms:', err);
+      this._openRooms = [];
+    } finally {
+      this._openRoomsLoading = false;
+      if (!this.dom.modalOnline.hidden && !this.isOnline && !this._onlineInvite) this._renderOnlineModal();
+    }
+  }
+
+  async _deleteRoomById(roomId, { leaveAfter = false } = {}) {
+    try {
+      await this.online.deleteRoom(roomId);
+      if (Array.isArray(this._openRooms)) {
+        this._openRooms = this._openRooms.filter((x) => x.roomId !== roomId);
+      }
+      if (leaveAfter) {
+        this._leaveOnlineRoom({ restoreSolo: true });
+      } else if (!this.dom.modalOnline.hidden) {
+        this._renderOnlineModal();
+      }
+    } catch (err) {
+      console.error('Failed to delete room:', err);
+      this._onlineError = 'Não foi possível fechar a sala agora. Verifique se está conectado e tente novamente.';
+      if (!this.dom.modalOnline.hidden) this._renderOnlineModal();
+    }
   }
 
   async _createOnlineRoom({ hostName, hostColor, allowHints }) {
@@ -2683,13 +2822,18 @@ class XadrezApp {
       }
     } catch (err) {
       this._onlineBusy = false;
-      this._onlineError = err?.code === 'room-full'
-        ? 'Esta sala já está cheia com 2 jogadores.'
-        : err?.code === 'room-not-found'
-          ? 'Sala não encontrada. Peça um novo link pelo WhatsApp.'
-          : err?.code === 'permission-denied'
-            ? 'As regras de sala online ainda não foram publicadas no console do Firebase.'
-            : 'Não foi possível entrar na sala agora. Tente novamente.';
+      if (err?.code === 'room-expired') {
+        clearRoomIdFromUrl();
+        this._onlineError = 'Esta sala expirou (ficou mais de 7 dias sem jogadas) e foi excluída. Crie uma nova sala ou peça um novo link pelo WhatsApp.';
+      } else {
+        this._onlineError = err?.code === 'room-full'
+          ? 'Esta sala já está cheia com 2 jogadores.'
+          : err?.code === 'room-not-found'
+            ? 'Esta sala já foi excluída ou não existe mais. Crie uma nova sala ou peça um novo link pelo WhatsApp.'
+            : err?.code === 'permission-denied'
+              ? 'As regras de sala online ainda não foram publicadas no console do Firebase.'
+              : 'Não foi possível entrar na sala agora. Tente novamente.';
+      }
       this._renderOnlineModal();
     }
   }

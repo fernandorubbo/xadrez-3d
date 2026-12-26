@@ -1008,3 +1008,90 @@ body.perf-low * {
   .online-stats-kpis { grid-template-columns: repeat(2, 1fr); }
 }
 
+.online-rooms-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.online-rooms-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.online-rooms-head strong { font-size: 13px; color: var(--muted); }
+.online-rooms-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-height: 210px;
+  overflow-y: auto;
+}
+.online-room-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid var(--border);
+}
+.online-room-meta {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.online-room-meta strong {
+  font-size: 13.5px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.online-room-meta small {
+  font-size: 11.5px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.online-room-btns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.online-room-open {
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(82, 214, 138, 0.45);
+  background: rgba(28, 72, 46, 0.55);
+  color: #d8ffe9;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.online-room-open:hover { background: rgba(36, 94, 59, 0.78); }
+.online-room-del {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid rgba(232, 86, 86, 0.4);
+  background: rgba(155, 36, 36, 0.28);
+  color: #ffc2c2;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.online-room-del:hover { background: rgba(200, 48, 48, 0.48); color: #fff; }
+.online-room-del:disabled { opacity: 0.45; cursor: not-allowed; }
+
+

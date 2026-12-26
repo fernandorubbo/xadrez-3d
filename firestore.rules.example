@@ -375,6 +375,7 @@ service cloud.firestore {
           : (request.resource.data.black != null && request.resource.data.black.uid == request.auth.uid && request.resource.data.white == null));
       allow update: if request.auth != null
         && isValidRoomId(roomId)
+        && resource.data.updatedAt + duration.value(7, 'd') > request.time
         && isValidRoomData(request.resource.data)
         && immutableRoomMatch(resource.data, request.resource.data)
         && (
@@ -387,7 +388,16 @@ service cloud.firestore {
           || isSelfResign(resource.data, request.resource.data)
           || isRematchAction(resource.data, request.resource.data)
         );
-      allow list, delete: if false;
+      allow delete: if request.auth != null
+        && isValidRoomId(roomId)
+        && (
+          isAllowedEmail()
+          || (callerSeat(resource.data) != '' && resource.data.updatedAt + duration.value(7, 'd') <= request.time)
+        );
+      allow list: if isAllowedEmail()
+        && request.query.limit is int
+        && request.query.limit >= 1
+        && request.query.limit <= 30;
     }
 
     match /{document=**} {
